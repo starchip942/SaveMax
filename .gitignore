@@ -1,0 +1,9 @@
+__pycache__/
+*.part
+*.p8
+*.p12
+*.mobileprovision
+ios/*.xcodeproj
+ios/dd/
+ios/Payload/
+ios/*.ipa

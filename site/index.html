@@ -1,0 +1,693 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="icon" type="image/png" sizes="32x32" href="favicon-32.png">
+<link rel="icon" type="image/png" sizes="192x192" href="icon-192.png">
+<meta name="apple-mobile-web-app-title" content="TikTok 4K">
+<meta name="theme-color" content="#0e0e11">
+<title>TikTok HD Downloader</title>
+<style>
+  :root {
+    --bg: #0e0e11; --card: #18181d; --line: #2a2a31; --text: #f2f2f5; --muted: #9a9aa5;
+    --accent: #fe2c55; --accent2: #25f4ee; --ok: #22c55e;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; min-height: 100vh; background: var(--bg); color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+    display: flex; justify-content: center; padding: 48px 18px;
+  }
+  main { width: 100%; max-width: 620px; }
+  h1 { font-size: 2rem; margin: 0 0 6px; letter-spacing: -0.02em; }
+  h1 span { color: var(--accent); }
+  a.quiet { color: inherit; text-decoration: none; cursor: text; -webkit-tap-highlight-color: transparent; -webkit-touch-callout: none; }
+  .sub { color: var(--muted); margin: 0 0 28px; }
+  .bar { display: flex; gap: 8px; }
+  input {
+    flex: 1; min-width: 0; font-size: 1.05rem; padding: 15px 16px; border-radius: 14px;
+    border: 1px solid var(--line); background: var(--card); color: var(--text); outline: none;
+  }
+  input:focus { border-color: var(--accent2); }
+  button, .btn {
+    font-size: 1rem; font-weight: 650; padding: 15px 18px; border-radius: 14px; border: 0;
+    cursor: pointer; text-decoration: none; display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  }
+  .ghost { background: var(--card); color: var(--text); border: 1px solid var(--line); }
+  .primary { background: var(--accent); color: #fff; }
+  .primary:disabled { opacity: .6; cursor: wait; }
+  #go { width: 100%; margin-top: 10px; }
+  .status { margin-top: 16px; color: var(--muted); min-height: 1.4em; }
+  .status.err { color: #ff6b81; }
+  .card {
+    margin-top: 18px; background: var(--card); border: 1px solid var(--line); border-radius: 18px;
+    padding: 16px; display: none;
+  }
+  .card.show { display: block; }
+  video { width: 100%; margin-bottom: 4px; max-height: 60vh; border-radius: 12px; background: #000; display: block; }
+  .name { margin: 14px 0 4px; font-weight: 650; word-break: break-word; }
+  .badge { display: inline-block; font-size: .8rem; font-weight: 700; padding: 3px 8px; border-radius: 999px; margin-left: 6px; vertical-align: middle; }
+  .badge.hd { background: rgba(34,197,94,.15); color: var(--ok); }
+  .badge.sd { background: rgba(250,204,21,.15); color: #facc15; }
+  .actions { display: grid; grid-template-columns: 1fr; gap: 8px; margin-top: 14px; }
+  .actions button:disabled { opacity: .6; cursor: default; }
+  .photos { display: grid; gap: 10px; } .photos:empty { display: none; }
+  .photos img { width: 100%; border-radius: 12px; display: block; background: #000; -webkit-touch-callout: default; }
+  .hint { color: var(--muted); font-size: .85rem; margin-top: 12px; }
+  .tabs { display: flex; gap: 6px; background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 4px; margin-bottom: 18px; }
+  .tabs button { flex: 1; padding: 11px; background: none; color: var(--muted); border-radius: 10px; }
+  .tabs button.on { background: var(--line); color: var(--text); }
+  .panel { display: none; } .panel.on { display: block; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+  .row label { display: flex; align-items: center; gap: 6px; background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; }
+  .row .btn, .row button { flex: 1; }
+  .summary { margin-top: 16px; font-weight: 600; }
+  .progress { height: 6px; background: var(--line); border-radius: 99px; overflow: hidden; margin-top: 10px; display: none; }
+  .progress div { height: 100%; width: 0; background: linear-gradient(90deg, var(--accent), var(--accent2)); transition: width .3s; }
+  .list { margin-top: 14px; display: grid; gap: 8px; }
+  .item { display: flex; gap: 12px; align-items: center; background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 8px; }
+  .item img { width: 54px; height: 72px; object-fit: cover; border-radius: 8px; background: #000; flex: none; }
+  .item .info { flex: 1; min-width: 0; }
+  .item .t { font-size: .9rem; font-weight: 600; }
+  .item .d { font-size: .8rem; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .item .s { font-size: .8rem; margin-top: 2px; color: var(--muted); }
+  .item .s.ok { color: var(--ok); } .item .s.err { color: #ff6b81; } .item .s.busy { color: var(--accent2); }
+  .item button { padding: 10px 12px; font-size: .85rem; flex: none; }
+  footer { color: var(--muted); font-size: .8rem; margin-top: 40px; text-align: center; }
+</style>
+</head>
+<body>
+<main>
+  <h1>TikTok <span>4K</span> <a href="logs.html" class="quiet">Downloader</a></h1>
+  <p class="sub">Original, pre-compression TikTok videos and full-size photos.</p>
+
+  <div class="tabs">
+    <button type="button" class="on" data-tab="single">One link</button>
+    <button type="button" data-tab="profile">Whole profile</button>
+  </div>
+
+  <div class="panel on" id="tab-single">
+  <form id="form">
+    <div class="bar">
+      <input id="url" type="url" placeholder="https://vt.tiktok.com/…" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
+      <button type="button" class="ghost" id="paste">Paste</button>
+    </div>
+    <button type="submit" class="primary" id="go">Get HD</button>
+  </form>
+
+  <div class="status" id="status"></div>
+
+  <section class="card" id="result">
+    <video id="preview" controls playsinline preload="metadata"></video>
+    <div class="name"><span id="name"></span><span class="badge" id="badge"></span></div>
+    <div class="actions"><button type="button" class="primary" id="save" disabled>Preparing…</button></div>
+    <div class="photos" id="photos" style="margin-top:14px"></div>
+  </section>
+  </div>
+
+  <div class="panel" id="tab-profile">
+    <form id="pform">
+      <div class="bar">
+        <input id="user" placeholder="username or profile link" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
+      </div>
+      <button type="submit" class="primary" id="find" style="width:100%;margin-top:10px">Find all posts</button>
+    </form>
+    <div class="status" id="pstatus"></div>
+    <div id="pbox" style="display:none">
+      <div class="summary" id="summary"></div>
+      <div class="row">
+        <label><input type="checkbox" id="wantVideos" checked> Videos</label>
+        <label><input type="checkbox" id="wantPhotos" checked> Photos</label>
+        <label><input type="checkbox" id="wantStories" checked> Stories</label>
+        <label><input type="checkbox" id="skipDone" checked> Skip saved</label>
+      </div>
+      <div class="row">
+        <button type="button" class="primary" id="all">Download all as .zip</button>
+      </div>
+      <div class="progress" id="bar"><div></div></div>
+      <button type="button" class="primary" id="savezip" style="display:none;width:100%;margin-top:10px;background:var(--ok)"></button>
+      <div class="list" id="list"></div>
+    </div>
+  </div>
+
+</main>
+
+<script>
+const API = "https://asafa.metesahin10.workers.dev/";
+const $ = (id) => document.getElementById(id);
+const status = (text, err = false) => { $("status").textContent = text; $("status").className = "status" + (err ? " err" : ""); };
+
+$("paste").onclick = async () => {
+  try { $("url").value = (await navigator.clipboard.readText()).trim(); $("url").focus(); }
+  catch (e) { status("Couldn't read the clipboard. Long-press the box and tap Paste.", true); }
+};
+
+// ---------- remove date info (so saved files land at the end of the gallery) ----------
+// JPEG: drop the EXIF / XMP / Photoshop blocks (where the dates live). Pixels are untouched.
+function stripJpeg(buf) {
+  const b = new Uint8Array(buf);
+  if (b[0] !== 0xff || b[1] !== 0xd8) return b;
+  const parts = [b.subarray(0, 2)];
+  let i = 2;
+  while (i + 4 <= b.length && b[i] === 0xff) {
+    const m = b[i + 1];
+    if (m === 0xff) { i++; continue; }
+    if (m === 0xda) break; // image data starts: keep everything from here
+    if (m === 0x01 || (m >= 0xd0 && m <= 0xd7)) { parts.push(b.subarray(i, i + 2)); i += 2; continue; }
+    const len = (b[i + 2] << 8) | b[i + 3];
+    if (m !== 0xe1 && m !== 0xed) parts.push(b.subarray(i, i + 2 + len)); // APP1 = EXIF/XMP, APP13 = IPTC
+    i += 2 + len;
+  }
+  parts.push(b.subarray(i));
+  const out = new Uint8Array(parts.reduce((n, x) => n + x.length, 0));
+  let o = 0; for (const x of parts) { out.set(x, o); o += x.length; }
+  return out;
+}
+
+// MP4: set every creation/modification time to "unset" and hide date tags. Video/audio untouched.
+function stripMp4(buf) {
+  const b = new Uint8Array(buf), dv = new DataView(buf);
+  const name = (p) => String.fromCharCode(b[p], b[p + 1], b[p + 2], b[p + 3]);
+  const setName = (p, t) => { for (let k = 0; k < 4; k++) b[p + k] = t.charCodeAt(k); };
+  const inside = new Set(["moov", "trak", "mdia", "minf", "stbl", "udta", "ilst", "edts", "moof", "traf", "mvex"]);
+  const dateTags = new Set(["©day", "date", "XMP_", "©xyz"]);
+  function walk(start, end) {
+    let p = start;
+    while (p + 8 <= end) {
+      let size = dv.getUint32(p), head = 8;
+      const type = name(p + 4);
+      if (size === 1) { size = Number(dv.getBigUint64(p + 8)); head = 16; }
+      else if (size === 0) size = end - p;
+      if (size < head || p + size > end) break;
+      const body = p + head;
+      if (type === "mvhd" || type === "tkhd" || type === "mdhd") {
+        b.fill(0, body + 4, body + 4 + (b[body] === 1 ? 16 : 8));
+      } else if (dateTags.has(type) || (type === "uuid" && start === 0)) {
+        setName(p + 4, "free");
+      } else if (type === "meta") {
+        // QuickTime "meta" starts with its children; MP4 "meta" has 4 extra bytes first
+        walk(name(body + 4) === "hdlr" ? body : name(body + 8) === "hdlr" ? body + 4 : body, p + size);
+      } else if (type === "keys") {
+        // QuickTime keys (e.g. com.apple.quicktime.creationdate): rename any "date" key so nothing reads it
+        for (let q = body; q + 4 <= p + size; q++)
+          if (b[q] === 0x64 && name(q) === "date") b[q] = 0x78;
+      } else if (inside.has(type)) {
+        walk(body, p + size);
+      }
+      p += size;
+    }
+  }
+  walk(0, b.length);
+  return b;
+}
+
+function cleanBytes(buf, filename) {
+  try {
+    if (/\.jpe?g$/i.test(filename)) return stripJpeg(buf);
+    if (/\.mp4$/i.test(filename)) return stripMp4(buf);
+  } catch (e) {}
+  return new Uint8Array(buf);
+}
+
+// fetch a file through the helper, report progress, return it with the date info removed
+async function fetchClean(url, filename, cookie, onProgress) {
+  const res = await fetch(API + "?" + new URLSearchParams(cookie ? { file: url, name: filename, cookie } : { file: url, name: filename }));
+  const type = res.headers.get("Content-Type") || "";
+  if (!res.ok || type.includes("json")) throw new Error("file download failed");
+  const total = Number(res.headers.get("Content-Length")) || 0;
+  let buf;
+  if (onProgress && res.body && total) {
+    const reader = res.body.getReader(), chunks = [];
+    let got = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      chunks.push(value); got += value.length;
+      onProgress(Math.min(99, Math.round(got / total * 100)));
+    }
+    const all = new Uint8Array(got); let o = 0;
+    for (const c of chunks) { all.set(c, o); o += c.length; }
+    buf = all.buffer;
+  } else {
+    buf = await res.arrayBuffer();
+  }
+  if (buf.byteLength < 1000) throw new Error("file was too small");
+  const mime = /\.mp4$/i.test(filename) ? "video/mp4" : /\.jpe?g$/i.test(filename) ? "image/jpeg" : (type || "application/octet-stream");
+  return new File([cleanBytes(buf, filename)], filename, { type: mime });
+}
+
+const isApple = () => /iPhone|iPad|iPod/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
+
+// iPhone/iPad: open the share sheet (Save Video / Save Images goes straight to Photos). Others: normal download.
+async function saveFiles(files) {
+  if (isApple() && navigator.canShare && navigator.canShare({ files })) {
+    try { await navigator.share({ files }); return true; }
+    catch (e) { if (e.name === "AbortError") return false; }
+  }
+  for (const f of files) {
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(f); a.download = f.name;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+  }
+  return true;
+}
+
+// ---------- one link ----------
+let lookup = 0;
+async function getVideo(link) {
+  const mine = ++lookup;
+  $("result").classList.remove("show");
+  $("preview").removeAttribute("src"); $("preview").style.display = "none";
+  $("photos").innerHTML = "";
+  if (!/tiktok\.com\//i.test(link)) return status("That doesn't look like a TikTok link.", true);
+  $("go").disabled = true; $("go").textContent = "Looking…"; status("Getting the original file…");
+  const save = $("save");
+  save.disabled = true; save.textContent = "Preparing…"; save.onclick = null;
+  try {
+    const res = await fetch(API + "?url=" + encodeURIComponent(link));
+    const data = await res.json();
+    if (!data.ok) throw new Error(data.error || "Something went wrong");
+
+    if (data.type === "photo") {
+      const n = data.images.length;
+      $("name").textContent = (data.author ? "@" + data.author + " · " : "") + n + (n === 1 ? " photo" : " photos");
+      $("badge").textContent = "Full size"; $("badge").className = "badge hd";
+      $("result").classList.add("show");
+      status(`Loading ${n} full-size photo${n === 1 ? "" : "s"}…`);
+      const files = [];
+      for (let i = 0; i < n; i++) {
+        const fname = `${data.id || "tiktok"}_${String(i + 1).padStart(2, "0")}.jpg`;
+        let file = null;
+        for (const url of data.images[i]) { try { file = await fetchClean(url, fname); break; } catch (e) {} }
+        if (mine !== lookup) return;
+        if (!file) continue;
+        files.push(file);
+        const img = document.createElement("img");
+        img.src = URL.createObjectURL(file); img.alt = "";
+        $("photos").appendChild(img);
+      }
+      if (!files.length) throw new Error("couldn't load the photos");
+      status(files.length < n ? `Loaded ${files.length} of ${n} photos.` : "");
+      save.disabled = false;
+      save.textContent = files.length === 1 ? "Save photo" : `Save all ${files.length} photos`;
+      save.onclick = () => saveFiles(files);
+      logDownload({ kind: "single-photo", link, hd: null });
+      return;
+    }
+
+    const base = (data.filename || "tiktok").replace(/\[HD\]$/, "").replace(/[^\w.\-]+/g, "_");
+    $("name").textContent = base;
+    $("badge").textContent = data.hd ? "HD original" : "SD only";
+    $("badge").className = "badge " + (data.hd ? "hd" : "sd");
+    const v = $("preview");
+    v.style.display = "block";
+    v.onerror = () => { if (v.src !== data.proxied) v.src = data.proxied; else v.style.display = "none"; };
+    v.src = data.direct;
+    $("result").classList.add("show");
+    status(data.hd ? "" : "MusicallyDown only had the normal quality for this one.");
+
+    // get the file ready in the background so one tap saves it
+    let file = null;
+    for (const url of [data.proxied, data.direct]) {
+      try { file = await fetchClean(url, base + ".mp4", null, (pct) => { if (mine === lookup) save.textContent = `Preparing… ${pct}%`; }); break; } catch (e) {}
+    }
+    if (mine !== lookup) return;
+    if (!file) throw new Error("the video file wouldn't download");
+    save.disabled = false;
+    save.textContent = isApple() ? "Save video" : "Download video";
+    save.onclick = async () => { if (await saveFiles([file])) logDownload({ kind: "single", link, hd: data.hd }); };
+  } catch (e) {
+    if (mine !== lookup) return;
+    status("Couldn't get it: " + e.message + ". If this keeps happening, try again with the 1.1.1.1 app on.", true);
+    save.textContent = "Not available";
+  } finally {
+    if (mine === lookup) { $("go").disabled = false; $("go").textContent = "Get HD"; }
+  }
+}
+
+$("form").onsubmit = (e) => { e.preventDefault(); getVideo($("url").value.trim()); };
+
+
+// ---------- device name + download log ----------
+// Samsung reports model codes (SM-S911B); turn the common ones into real names
+const SAMSUNG = {
+  G991: "Galaxy S21", G996: "Galaxy S21+", G998: "Galaxy S21 Ultra", G990: "Galaxy S21 FE",
+  G981: "Galaxy S20", G986: "Galaxy S20+", G988: "Galaxy S20 Ultra", G780: "Galaxy S20 FE", G781: "Galaxy S20 FE",
+  S901: "Galaxy S22", S906: "Galaxy S22+", S908: "Galaxy S22 Ultra",
+  S911: "Galaxy S23", S916: "Galaxy S23+", S918: "Galaxy S23 Ultra", S711: "Galaxy S23 FE",
+  S921: "Galaxy S24", S926: "Galaxy S24+", S928: "Galaxy S24 Ultra", S721: "Galaxy S24 FE",
+  S931: "Galaxy S25", S936: "Galaxy S25+", S938: "Galaxy S25 Ultra", S937: "Galaxy S25 Edge", S731: "Galaxy S25 FE",
+  N970: "Galaxy Note10", N975: "Galaxy Note10+", N980: "Galaxy Note20", N981: "Galaxy Note20", N985: "Galaxy Note20 Ultra", N986: "Galaxy Note20 Ultra",
+  F926: "Galaxy Z Fold3", F711: "Galaxy Z Flip3", F936: "Galaxy Z Fold4", F721: "Galaxy Z Flip4",
+  F946: "Galaxy Z Fold5", F731: "Galaxy Z Flip5", F956: "Galaxy Z Fold6", F741: "Galaxy Z Flip6",
+  F966: "Galaxy Z Fold7", F766: "Galaxy Z Flip7", F761: "Galaxy Z Flip7 FE",
+  A505: "Galaxy A50", A515: "Galaxy A51", A715: "Galaxy A71", A325: "Galaxy A32", A336: "Galaxy A33",
+  A525: "Galaxy A52", A526: "Galaxy A52 5G", A528: "Galaxy A52s", A725: "Galaxy A72", A536: "Galaxy A53",
+  A546: "Galaxy A54", A556: "Galaxy A55", A566: "Galaxy A56", A346: "Galaxy A34", A356: "Galaxy A35", A366: "Galaxy A36",
+  A135: "Galaxy A13", A137: "Galaxy A13", A235: "Galaxy A23", A236: "Galaxy A23 5G",
+  A145: "Galaxy A14", A146: "Galaxy A14 5G", A155: "Galaxy A15", A156: "Galaxy A15 5G",
+  A165: "Galaxy A16", A166: "Galaxy A16 5G", A245: "Galaxy A24", A256: "Galaxy A25", A266: "Galaxy A26", A057: "Galaxy A05s",
+};
+function niceModel(model) {
+  model = (model || "").trim();
+  const sm = model.match(/^SM-([A-Z]\d{3})/i);
+  if (sm) return SAMSUNG[sm[1].toUpperCase()] || "Samsung " + model;
+  return model;
+}
+let deviceName = null;
+async function getDevice() {
+  if (deviceName) return deviceName;
+  const ua = navigator.userAgent;
+  if (/iPad/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1)) return (deviceName = "iPad");
+  if (/iPhone|iPod/.test(ua)) return (deviceName = "iPhone");
+  if (/Android/i.test(ua)) {
+    let model = "";
+    try {
+      if (navigator.userAgentData && navigator.userAgentData.getHighEntropyValues)
+        model = (await navigator.userAgentData.getHighEntropyValues(["model"])).model || "";
+    } catch (e) {}
+    if (!model) { const m = ua.match(/Android [^;)]*;\s*([^;)]+?)(?:\s+Build|\))/); if (m && m[1] !== "K") model = m[1]; }
+    const tablet = !/Mobile/.test(ua);
+    return (deviceName = niceModel(model) || (tablet ? "Android tablet" : "Android phone"));
+  }
+  if (/CrOS/.test(ua)) return (deviceName = "Chromebook");
+  if (/Macintosh/.test(ua)) return (deviceName = "Mac");
+  return (deviceName = "PC");
+}
+async function logDownload(entry) {
+  try {
+    entry.device = await getDevice();
+    await fetch(API + "?log=1", { method: "POST", body: JSON.stringify(entry), keepalive: true });
+  } catch (e) {}
+}
+getDevice();
+
+// ---------- tabs ----------
+document.querySelectorAll(".tabs button").forEach((b) => b.onclick = () => {
+  document.querySelectorAll(".tabs button").forEach((x) => x.classList.toggle("on", x === b));
+  document.querySelectorAll(".panel").forEach((p) => p.classList.toggle("on", p.id === "tab-" + b.dataset.tab));
+});
+
+// ---------- whole profile ----------
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const pause = (a, b) => sleep((a + Math.random() * (b - a)) * 1000);
+const pstatus = (text, err = false) => { $("pstatus").textContent = text; $("pstatus").className = "status" + (err ? " err" : ""); };
+const day = (t) => t ? new Date(t * 1000).toISOString().slice(0, 10) : "unknown-date";
+let profile = null, posts = [], running = false, stopAsked = false;
+
+function savedSet(user) { try { return new Set(JSON.parse(localStorage.getItem("saved:" + user) || "[]")); } catch (e) { return new Set(); } }
+function markSaved(user, id) { try { const s = savedSet(user); s.add(id); localStorage.setItem("saved:" + user, JSON.stringify([...s])); } catch (e) {} }
+
+async function api(params) {
+  const res = await fetch(API + "?" + new URLSearchParams(params));
+  const data = await res.json();
+  if (!data.ok) throw new Error(data.error || "something went wrong");
+  return data;
+}
+
+// ---------- .zip (stored, no compression: videos and photos don't shrink anyway) ----------
+const CRC_TABLE = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
+function crc32(u8) { let c = 0xffffffff; for (let i = 0; i < u8.length; i++) c = CRC_TABLE[(c ^ u8[i]) & 0xff] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; }
+
+const ZIP_PART_LIMIT = 500 * 1048576; // ~500 MB per zip so Safari doesn't run out of memory
+let zip = null; // { entries: [{ name, bytes, crc }], size, posts: [] }
+
+function dosTime(d) {
+  return { time: (d.getHours() << 11) | (d.getMinutes() << 5) | (d.getSeconds() >> 1),
+           date: ((d.getFullYear() - 1980) << 9) | ((d.getMonth() + 1) << 5) | d.getDate() };
+}
+function buildZip(entries) {
+  const enc = new TextEncoder(), { time, date } = dosTime(new Date()); // files get today's date
+  const parts = [], central = [];
+  let offset = 0;
+  for (const e of entries) {
+    const name = enc.encode(e.name), size = e.bytes.length;
+    const h = new DataView(new ArrayBuffer(30));
+    h.setUint32(0, 0x04034b50, true); h.setUint16(4, 20, true); h.setUint16(6, 0x0800, true); h.setUint16(8, 0, true);
+    h.setUint16(10, time, true); h.setUint16(12, date, true); h.setUint32(14, e.crc, true);
+    h.setUint32(18, size, true); h.setUint32(22, size, true); h.setUint16(26, name.length, true); h.setUint16(28, 0, true);
+    parts.push(h.buffer, name, e.bytes);
+    const c = new DataView(new ArrayBuffer(46));
+    c.setUint32(0, 0x02014b50, true); c.setUint16(4, 20, true); c.setUint16(6, 20, true); c.setUint16(8, 0x0800, true);
+    c.setUint16(10, 0, true); c.setUint16(12, time, true); c.setUint16(14, date, true); c.setUint32(16, e.crc, true);
+    c.setUint32(20, size, true); c.setUint32(24, size, true); c.setUint16(28, name.length, true);
+    c.setUint32(42, offset, true);
+    central.push(c.buffer, name);
+    offset += 30 + name.length + size;
+  }
+  const cdSize = central.reduce((n, x) => n + x.byteLength, 0);
+  const end = new DataView(new ArrayBuffer(22));
+  end.setUint32(0, 0x06054b50, true); end.setUint16(8, entries.length, true); end.setUint16(10, entries.length, true);
+  end.setUint32(12, cdSize, true); end.setUint32(16, offset, true);
+  return new Blob([...parts, ...central, end.buffer], { type: "application/zip" });
+}
+
+let zipPartNo = 0, zipWaiter = null;
+// show the green "Save zip" button and wait until it's tapped (a tap is needed for Safari to allow the download)
+function offerZip(final) {
+  const part = zip; zip = { entries: [], size: 0, posts: [] };
+  if (!part.entries.length) return Promise.resolve();
+  zipPartNo++;
+  const name = `${profile.username}${final && zipPartNo === 1 ? "" : "_part" + zipPartNo}.zip`;
+  const btn = $("savezip");
+  btn.style.display = "block";
+  btn.textContent = `Save ${name} (${(part.size / 1048576).toFixed(0)} MB, ${part.entries.length} files)`;
+  if (!final) pstatus(`Zip part ${zipPartNo} is full. Tap the green button to save it and keep going.`);
+  return new Promise((resolve) => {
+    zipWaiter = resolve;
+    btn.onclick = () => {
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(buildZip(part.entries)); a.download = name;
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 120000);
+      for (const p of part.posts) markSaved(profile.username, p.id);
+      btn.style.display = "none"; btn.onclick = null; zipWaiter = null;
+      resolve();
+    };
+  });
+}
+
+async function zipAdd(name, file) {
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  if (zip.entries.length && zip.size + bytes.length > ZIP_PART_LIMIT) await offerZip(false);
+  const folder = /_story/.test(name) ? "stories/" : /\.jpe?g$/i.test(name) ? "photos/" : "videos/";
+  zip.entries.push({ name: `${profile.username}/${folder}${name}`, bytes, crc: crc32(bytes) });
+  zip.size += bytes.length + 80;
+}
+
+async function saveFile(url, name, cookie) {
+  const file = await fetchClean(url, name, cookie);
+  if (zip) { await zipAdd(name, file); return file.size; }
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(file); a.download = name;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+  return file.size;
+}
+
+const jpegFirst = (list) => [...(list || [])].sort((a, b) => {
+  const score = (u) => (/jpe?g/i.test(u) ? 0 : /webp|heic|avif/i.test(u) ? 2 : 1);
+  return score(a) - score(b);
+});
+
+function setItem(post, text, cls = "") { const el = post.el.querySelector(".s"); el.textContent = text; el.className = "s " + cls; }
+
+async function downloadPost(post) {
+  const user = profile.username, base = day(post.time) + "_" + post.id + (post.story ? "_story" : "");
+  if (post.photo) {
+    let saved = 0;
+    for (let n = 0; n < post.images.length; n++) {
+      setItem(post, `Saving slide ${n + 1} of ${post.images.length}…`, "busy");
+      const name = `${base}_${String(n + 1).padStart(2, "0")}.jpg`;
+      for (const url of jpegFirst(post.images[n])) {
+        try { await saveFile(url, name); saved++; break; } catch (e) {}
+      }
+      await pause(0.5, 1.2);
+    }
+    if (saved < post.images.length) throw new Error(`only ${saved} of ${post.images.length} slides saved`);
+    return `Saved ${saved} slides`;
+  }
+  if (post.story) return downloadStoryVideo(post, user, base);
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    try {
+      setItem(post, attempt > 1 ? `Retrying (${attempt}/3)…` : "Asking MusicallyDown…", "busy");
+      const link = await api({ url: `https://www.tiktok.com/@${user}/video/${post.id}` });
+      setItem(post, "Downloading " + (link.hd ? "HD original…" : "video (no HD available)…"), "busy");
+      let size;
+      try { size = await saveFile(link.proxied, `${base}${link.hd ? "" : "_noHD"}.mp4`); }
+      catch (e) { size = await saveFile(link.direct, `${base}${link.hd ? "" : "_noHD"}.mp4`); }
+      return `Saved ${(size / 1048576).toFixed(1)} MB${link.hd ? " · HD" : " · no HD available"}`;
+    } catch (e) {
+      if (attempt === 3) throw e;
+      await sleep(8000 * attempt);
+    }
+  }
+}
+
+// story videos: MusicallyDown's HD original if it has one, otherwise TikTok's own best file (no watermark either)
+async function downloadStoryVideo(post, user, base) {
+  let link = null;
+  try {
+    setItem(post, "Asking MusicallyDown…", "busy");
+    link = await api({ url: `https://www.tiktok.com/@${user}/video/${post.id}` });
+    if (link.hd) {
+      setItem(post, "Downloading HD original…", "busy");
+      let size;
+      try { size = await saveFile(link.proxied, base + ".mp4"); } catch (e) { size = await saveFile(link.direct, base + ".mp4"); }
+      return `Saved ${(size / 1048576).toFixed(1)} MB · HD`;
+    }
+  } catch (e) {}
+  setItem(post, "Downloading TikTok's best quality…", "busy");
+  for (const url of post.videoUrls || []) {
+    try { const size = await saveFile(url, base + ".mp4", profile.cookie); return `Saved ${(size / 1048576).toFixed(1)} MB · best available`; } catch (e) {}
+  }
+  if (link) {
+    for (const url of [link.proxied, link.direct]) {
+      try { const size = await saveFile(url, base + ".mp4"); return `Saved ${(size / 1048576).toFixed(1)} MB · no HD available`; } catch (e) {}
+    }
+  }
+  throw new Error("no working link for this story");
+}
+
+async function runOne(post) {
+  try {
+    const msg = await downloadPost(post);
+    if (zip) zip.posts.push(post); else markSaved(profile.username, post.id);
+    post.saved = true;
+    logDownload({
+      kind: (post.story ? "story" : "") + (post.photo ? (post.story ? "-photo" : "photo") : (post.story ? "" : "video")),
+      link: `https://www.tiktok.com/@${profile.username}/${post.photo ? "photo" : "video"}/${post.id}`,
+      profile: profile.username,
+      hd: post.photo ? null : / · HD$/.test(msg),
+    });
+    setItem(post, zip ? msg.replace(/^Saved/, "Added") : msg, "ok");
+    return true;
+  } catch (e) { setItem(post, "Failed: " + e.message + " (tap Get to retry)", "err"); return false; }
+}
+
+function addPost(post) {
+  const el = document.createElement("div");
+  el.className = "item";
+  el.innerHTML = `<img alt="" referrerpolicy="no-referrer"><div class="info"><div class="t"></div><div class="d"></div><div class="s"></div></div><button type="button" class="ghost">Get</button>`;
+  const thumb = post.cover || (post.images[0] && post.images[0][0]);
+  if (thumb) el.querySelector("img").src = thumb;
+  el.querySelector("img").onerror = function () { this.style.visibility = "hidden"; };
+  el.querySelector(".t").textContent = (post.story ? "Story · " : "") + (post.photo ? `Photos (${post.images.length})` : "Video") + " · " + day(post.time);
+  el.querySelector(".d").textContent = post.desc || "";
+  el.querySelector("button").onclick = () => { if (!running) runOne(post); };
+  post.el = el;
+  $("list").appendChild(el);
+  if (post.saved) setItem(post, "Saved before", "ok");
+}
+
+function updateSummary(finished) {
+  const st = posts.filter((p) => p.story).length;
+  const v = posts.filter((p) => !p.photo && !p.story).length, ph = posts.length - v - st;
+  $("summary").textContent = `@${profile.username}: ${v} videos, ${ph} photo posts, ${st} stories${finished ? "" : " (still looking…)"}`;
+}
+
+// current stories: they go at the top of the list
+async function listStories(saved) {
+  if (!profile.userId) return "";
+  let cursor = 0, device = profile.device, pages = 0;
+  const seen = new Set(), found = [];
+  try {
+    while (pages++ < 10) {
+      const page = await api({ stories: profile.userId, cookie: profile.cookie, device, cursor });
+      if (page.cookie) profile.cookie = [profile.cookie, page.cookie].filter(Boolean).join("; ");
+      const fresh = page.items.filter((i) => !seen.has(i.id));
+      if (!fresh.length) break;
+      for (const p of fresh) { seen.add(p.id); p.saved = saved.has(p.id); found.push(p); }
+      if (page.done) break;
+      cursor = page.cursor;
+      await pause(0.5, 1);
+    }
+  } catch (e) {
+    return " (couldn't load stories: " + e.message + ")";
+  }
+  const first = $("list").firstChild;
+  for (const p of found) { posts.push(p); addPost(p); if (first) $("list").insertBefore(p.el, first); }
+  return "";
+}
+
+$("pform").onsubmit = async (e) => {
+  e.preventDefault();
+  if (running) return;
+  const user = $("user").value.trim();
+  if (!user) return;
+  $("list").innerHTML = ""; posts = []; $("pbox").style.display = "none";
+  $("find").disabled = true; $("find").textContent = "Looking…";
+  try {
+    pstatus("Opening the profile…");
+    profile = await api({ profile: user });
+    const saved = savedSet(profile.username), seen = new Set();
+    $("pbox").style.display = "block";
+    pstatus(profile.count != null ? `TikTok says ${profile.count} posts. Listing them…` : "Listing posts…");
+    let cursor = profile.cursor, device = profile.device, repeats = 0;
+    while (true) {
+      const page = await api({ profile: profile.username, secUid: profile.secUid, cookie: profile.cookie, device, cursor });
+      const fresh = page.items.filter((i) => !seen.has(i.id));
+      if (page.items.length && !fresh.length) {
+        if (++repeats > 3) break;
+        device = ""; continue; // TikTok repeated itself: new device id
+      }
+      repeats = 0;
+      for (const p of fresh) { seen.add(p.id); p.saved = saved.has(p.id); posts.push(p); addPost(p); }
+      updateSummary(false);
+      if (page.done) break;
+      cursor = page.cursor;
+      await pause(1, 2);
+    }
+    pstatus("Checking for stories…");
+    const storyNote = await listStories(saved);
+    updateSummary(true);
+    pstatus(posts.length ? "Ready" + storyNote + ". Tap “Download all” or Get on any post." : "No posts found" + storyNote + ".", !posts.length);
+  } catch (err) {
+    pstatus("Couldn't list the profile: " + err.message, true);
+  } finally {
+    $("find").disabled = false; $("find").textContent = "Find all posts";
+  }
+};
+
+$("all").onclick = async () => {
+  if (running || !posts.length) return;
+  const wanted = (p) => p.story ? $("wantStories").checked : p.photo ? $("wantPhotos").checked : $("wantVideos").checked;
+  const todo = posts.filter((p) => wanted(p) && !(p.saved && $("skipDone").checked));
+  // stories first (gone after 24h), then photos (their links expire in a day or two), then videos
+  const rank = (p) => p.story ? 0 : p.photo ? 1 : 2;
+  todo.sort((a, b) => rank(a) - rank(b));
+  if (!todo.length) return pstatus("Nothing left to download.");
+  running = true; stopAsked = false;
+  zip = { entries: [], size: 0, posts: [] }; zipPartNo = 0;
+  $("all").disabled = true; $("bar").style.display = "block";
+  let ok = 0, failed = 0;
+  for (let i = 0; i < todo.length && !stopAsked; i++) {
+    pstatus(`Downloading ${i + 1} of ${todo.length}…`);
+    todo[i].el.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    (await runOne(todo[i])) ? ok++ : failed++;
+    $("bar").firstElementChild.style.width = ((i + 1) / todo.length * 100) + "%";
+    if (i < todo.length - 1 && !stopAsked) await pause(2, 4);
+  }
+  const failNote = failed ? `, ${failed} failed (tap Download all again later to retry them)` : "";
+  if (zip.entries.length) {
+    pstatus(`${stopAsked ? "Stopped" : "Done"}. ${ok} added${failNote}. Tap the green button to save the zip.`, failed > 0);
+    await offerZip(true);
+    pstatus(`Saved${zipPartNo > 1 ? " in " + zipPartNo + " zip parts" : ""}: ${ok} posts${failNote}.`, failed > 0);
+  } else {
+    pstatus(zipPartNo ? `Saved in ${zipPartNo} zip parts: ${ok} posts${failNote}.` : `${stopAsked ? "Stopped" : "Done"}. Nothing was added${failNote}.`, failed > 0 || !zipPartNo);
+  }
+  zip = null;
+  running = false; $("all").disabled = false;
+};
+window.addEventListener("beforeunload", (e) => { if (running) { e.preventDefault(); e.returnValue = ""; } });
+
+// allow links like ?url=https://vt.tiktok.com/... (handy for Shortcuts / share sheets)
+const preset = new URLSearchParams(location.search).get("url");
+if (preset) { $("url").value = preset; getVideo(preset); }
+</script>
+</body>
+</html>

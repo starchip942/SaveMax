@@ -1,0 +1,98 @@
+import SwiftUI
+import UIKit
+
+struct Job: Identifiable {
+    enum State { case waiting, working, done, failed }
+    let id = UUID()
+    let link: URL
+    let platform: Platform
+    var state: State = .waiting
+    var detail = "Waiting…"
+    var progress: Double? = nil
+}
+
+@MainActor
+final class AppModel: ObservableObject {
+    @Published var jobs: [Job] = []
+    private var running = false
+    private let defaults = UserDefaults.standard
+
+    init() {
+        NotificationCenter.default.addObserver(forName: UIPasteboard.changedNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.checkClipboard() }
+        }
+    }
+
+    // MARK: clipboard
+
+    /// Called whenever the app opens. Saves a new supported link from the clipboard by itself.
+    func checkClipboard() {
+        let pb = UIPasteboard.general
+        guard pb.changeCount != defaults.integer(forKey: "lastChangeCount") else { return }
+        defaults.set(pb.changeCount, forKey: "lastChangeCount")
+        guard pb.hasStrings || pb.hasURLs else { return }
+        // Peeks at the kind of content without reading it (no paste prompt for non-links).
+        pb.detectPatterns(for: [UIPasteboard.DetectionPattern.probableWebURL]) { result in
+            guard case .success(let found) = result, found.contains(.probableWebURL) else { return }
+            Task { @MainActor in
+                let text = pb.string ?? pb.url?.absoluteString ?? ""
+                self.submit(text, automatic: true)
+            }
+        }
+    }
+
+    private var seen: [String] {
+        get { defaults.stringArray(forKey: "seenLinks") ?? [] }
+        set { defaults.set(Array(newValue.suffix(300)), forKey: "seenLinks") }
+    }
+
+    // MARK: queue
+
+    @discardableResult
+    func submit(_ text: String, automatic: Bool = false) -> Bool {
+        guard let url = findLink(in: text), let platform = Platform.detect(url) else { return false }
+        let key = url.absoluteString
+        if automatic && (seen.contains(key) || jobs.contains { $0.link == url && $0.state != .failed }) { return false }
+        seen.append(key)
+        jobs.insert(Job(link: url, platform: platform), at: 0)
+        Task { await runQueue() }
+        return true
+    }
+
+    func clearFinished() { jobs.removeAll { $0.state == .done || $0.state == .failed } }
+
+    func retry(_ job: Job) {
+        guard let i = jobs.firstIndex(where: { $0.id == job.id }) else { return }
+        jobs[i].state = .waiting
+        jobs[i].detail = "Waiting…"
+        Task { await runQueue() }
+    }
+
+    private func runQueue() async {
+        guard !running else { return }
+        running = true
+        let bg = UIApplication.shared.beginBackgroundTask(withName: "save") {}
+        while let i = jobs.lastIndex(where: { $0.state == .waiting }) {
+            await process(jobs[i].id)
+        }
+        UIApplication.shared.endBackgroundTask(bg)
+        running = false
+    }
+
+    private func update(_ id: UUID, _ change: (inout Job) -> Void) {
+        if let i = jobs.firstIndex(where: { $0.id == id }) { change(&jobs[i]) }
+    }
+
+    private func process(_ id: UUID) async {
+        guard let job = jobs.first(where: { $0.id == id }) else { return }
+        update(id) { $0.state = .working; $0.detail = "Finding the best quality…"; $0.progress = nil }
+        do {
+            let summary = try await Pipeline.run(job.link, platform: job.platform) { [weak self] text, progress in
+                self?.update(id) { $0.detail = text; $0.progress = progress }
+            }
+            update(id) { $0.state = .done; $0.progress = nil; $0.detail = summary }
+        } catch {
+            update(id) { $0.state = .failed; $0.progress = nil; $0.detail = error.localizedDescription }
+        }
+    }
+}
