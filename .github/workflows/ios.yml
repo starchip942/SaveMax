@@ -17,7 +17,7 @@ on:
         description: Tests to run, such as test1TikTokVideo test2XVideo (empty for all)
         required: false
       mac:
-        description: Another kind of Mac, when these are all taken (macos-26, macos-14)
+        description: Another kind of Mac, when these are all taken (macos-26, macos-15-intel)
         required: false
 
 permissions:
@@ -37,7 +37,7 @@ jobs:
         id: vpx
         with:
           path: ios/VPX/CVPX.xcframework
-          key: vpx-${{ hashFiles('ios/VPX/build.sh', 'ios/VPX/savemax_vpx.h', 'ios/VPX/module.modulemap') }}
+          key: vpx-${{ runner.arch }}-${{ hashFiles('ios/VPX/build.sh', 'ios/VPX/savemax_vpx.h', 'ios/VPX/module.modulemap') }}
       - name: VP9 decoder
         if: steps.vpx.outputs.cache-hit != 'true'
         run: bash VPX/build.sh
@@ -85,7 +85,7 @@ jobs:
         id: vpx
         with:
           path: ios/VPX/CVPX.xcframework
-          key: vpx-${{ hashFiles('ios/VPX/build.sh', 'ios/VPX/savemax_vpx.h', 'ios/VPX/module.modulemap') }}
+          key: vpx-${{ runner.arch }}-${{ hashFiles('ios/VPX/build.sh', 'ios/VPX/savemax_vpx.h', 'ios/VPX/module.modulemap') }}
       - name: VP9 decoder
         if: steps.vpx.outputs.cache-hit != 'true'
         run: bash VPX/build.sh
