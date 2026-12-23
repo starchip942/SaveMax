@@ -1,31 +1,81 @@
 import Foundation
 
-/// X / Twitter through two free services. FxTwitter lists every video quality X has, but it
-/// sometimes errors or says "not found" for posts that exist, so vxTwitter is the backup.
+/// X / Twitter. X never gives out the uploaded file; the largest MP4 it makes is the best there is.
+/// X itself is asked first (as a visitor who isn't signed in), then FxTwitter and vxTwitter, which also
+/// know some posts X hides from visitors.
 enum Twitter {
-    static func extract(_ link: URL) async throws -> Extraction {
+    static func methods(_ link: URL, _ quality: Quality) throws -> [Method] {
         guard let id = capture(#"/status(?:es)?/(\d+)"#, link.path) else {
             throw AppError("Paste a link to a post (it has /status/ in it)")
         }
-        var problems: [String] = []
-        var postFound = false
-        for (name, source) in [("FxTwitter", fromFx), ("vxTwitter", fromVx)] {
-            for attempt in 1...2 {
-                do {
-                    let items = try await source(id)
-                    if !items.isEmpty { return Extraction(items: items, note: "best quality X has") }
-                    postFound = true
-                    break
-                } catch {
-                    if error is CancellationError || (error as? URLError)?.code == .cancelled { throw error }
-                    if attempt == 2 { problems.append("\(name): \(error.localizedDescription)") }
-                    else { try await Task.sleep(nanoseconds: 700_000_000) }
+        let sources: [(String, (String, Quality) async throws -> [MediaItem])] =
+            [("X website", fromX), ("FxTwitter", fromFx), ("vxTwitter", fromVx)]
+        return sources.map { name, source in
+            Method(name: name) {
+                let items: [MediaItem]
+                do { items = try await source(id, quality) } catch {
+                    try Task.checkCancellation()
+                    try await Task.sleep(nanoseconds: 700_000_000)   // these often work the second time
+                    items = try await source(id, quality)
                 }
+                return Extraction(items: items)
             }
         }
-        if postFound { throw AppError("This post has no video or photo") }
-        throw AppError("Couldn't read that post. It may be private or deleted. (\(problems.joined(separator: " · ")))")
     }
+
+    // MARK: X's own site
+
+    /// The key every visitor of x.com gets in the site's own code; it isn't tied to an account.
+    private static let webKey = "Bearer AAAAAAAAAAAAAAAAAAAAANRILgAAAAAAnNwIzUejRCOuH5E6I8xnZz4puTs%3D1Zv7ttfk8LF81IUq16cHjhLTvJu4FA33AGWWjCpTnA"
+
+    private static func fromX(_ id: String, _ quality: Quality) async throws -> [MediaItem] {
+        var headers = ["Authorization": webKey, "User-Agent": Net.desktopUA]
+        let guest = try await Net.json(Net.request(URL(string: "https://api.x.com/1.1/guest/activate.json")!, method: "POST", headers: headers))
+        guard let token = guest["guest_token"] as? String else { throw AppError("no visitor pass") }
+        headers["x-guest-token"] = token
+
+        let on = ["creator_subscriptions_tweet_preview_api_enabled", "tweetypie_unmention_optimization_enabled",
+                  "responsive_web_edit_tweet_api_enabled", "graphql_is_translatable_rweb_tweet_is_translatable_enabled",
+                  "view_counts_everywhere_api_enabled", "longform_notetweets_consumption_enabled",
+                  "freedom_of_speech_not_reach_fetch_enabled", "standardized_nudges_misinfo",
+                  "tweet_with_visibility_results_prefer_gql_limited_actions_policy_enabled",
+                  "longform_notetweets_rich_text_read_enabled", "longform_notetweets_inline_media_enabled",
+                  "responsive_web_graphql_exclude_directive_enabled", "responsive_web_graphql_timeline_navigation_enabled"]
+        let off = ["responsive_web_twitter_article_tweet_consumption_enabled", "tweet_awards_web_tipping_enabled",
+                   "verified_phone_label_enabled", "responsive_web_media_download_video_enabled",
+                   "responsive_web_graphql_skip_user_profile_image_extensions_enabled", "responsive_web_enhance_cards_enabled"]
+        var features: [String: Bool] = [:]
+        on.forEach { features[$0] = true }
+        off.forEach { features[$0] = false }
+        func text(_ o: Any) throws -> String { String(decoding: try JSONSerialization.data(withJSONObject: o), as: UTF8.self) }
+        let query = Net.form([
+            "variables": try text(["tweetId": id, "withCommunity": false, "includePromotedContent": false, "withVoice": false] as [String: Any]),
+            "features": try text(features), "fieldToggles": #"{"withArticleRichContentState":false}"#,
+        ])
+        let address = "https://api.x.com/graphql/2ICDjqPd81tulZcYrtpTuQ/TweetResultByRestId?" + String(decoding: query, as: UTF8.self)
+        let o = try await Net.json(Net.request(URL(string: address)!, headers: headers))
+        guard let found = ((o["data"] as? [String: Any])?["tweetResult"] as? [String: Any])?["result"] as? [String: Any] else {
+            throw AppError("X doesn't show this post to visitors")
+        }
+        let tweet = (found["tweet"] as? [String: Any]) ?? found   // posts with limited replies are wrapped once more
+        guard tweet["legacy"] is [String: Any] else { throw AppError("X doesn't show this post to visitors") }
+        let items = xMedia(tweet, quality)
+        if items.isEmpty, let quote = (tweet["quoted_status_result"] as? [String: Any])?["result"] as? [String: Any] {
+            return xMedia((quote["tweet"] as? [String: Any]) ?? quote, quality)
+        }
+        return items
+    }
+
+    private static func xMedia(_ tweet: [String: Any], _ quality: Quality) -> [MediaItem] {
+        let legacy = tweet["legacy"] as? [String: Any]
+        let all = ((legacy?["extended_entities"] as? [String: Any])?["media"] as? [[String: Any]]) ?? []
+        return all.compactMap { m in
+            if (m["type"] as? String) == "photo" { return (m["media_url_https"] as? String).flatMap(photo) }
+            return video(ranked((m["video_info"] as? [String: Any])?["variants"], quality))
+        }
+    }
+
+    // MARK: the two services
 
     private static func answer(_ address: String) async throws -> [String: Any] {
         try await Net.json(Net.request(URL(string: address)!, headers: ["User-Agent": "SaveMax/1.0"]))
@@ -33,17 +83,17 @@ enum Twitter {
 
     // MARK: FxTwitter
 
-    private static func fromFx(_ id: String) async throws -> [MediaItem] {
+    private static func fromFx(_ id: String, _ quality: Quality) async throws -> [MediaItem] {
         let o = try await answer("https://api.fxtwitter.com/i/status/\(id)")
         guard let tweet = o["tweet"] as? [String: Any] else {
             throw AppError((o["message"] as? String) ?? "no post in the answer")
         }
-        let items = fxMedia(tweet)
-        if items.isEmpty, let quote = tweet["quote"] as? [String: Any] { return fxMedia(quote) }
+        let items = fxMedia(tweet, quality)
+        if items.isEmpty, let quote = tweet["quote"] as? [String: Any] { return fxMedia(quote, quality) }
         return items
     }
 
-    private static func fxMedia(_ tweet: [String: Any]) -> [MediaItem] {
+    private static func fxMedia(_ tweet: [String: Any], _ quality: Quality) -> [MediaItem] {
         let all = ((tweet["media"] as? [String: Any])?["all"] as? [[String: Any]]) ?? []
         return all.compactMap { m in
             guard let s = m["url"] as? String else { return nil }
@@ -51,11 +101,7 @@ enum Twitter {
             case "photo":
                 return photo(s)
             case "video", "gif":
-                let best = ((m["variants"] as? [[String: Any]]) ?? [])
-                    .filter { ($0["content_type"] as? String) == "video/mp4" }
-                    .sorted { ($0["bitrate"] as? Int ?? 0) > ($1["bitrate"] as? Int ?? 0) }
-                    .compactMap { $0["url"] as? String }
-                return video(best + [s])
+                return video(ranked(m["variants"], quality) + [s])
             default:
                 return nil
             }
@@ -64,7 +110,7 @@ enum Twitter {
 
     // MARK: vxTwitter (gives only the best quality of each video)
 
-    private static func fromVx(_ id: String) async throws -> [MediaItem] {
+    private static func fromVx(_ id: String, _ quality: Quality) async throws -> [MediaItem] {
         let o = try await answer("https://api.vxtwitter.com/i/status/\(id)")
         let items = vxMedia(o)
         if items.isEmpty, let quote = o["qrt"] as? [String: Any] { return vxMedia(quote) }
@@ -84,6 +130,17 @@ enum Twitter {
     }
 
     // MARK: shared
+
+    /// MP4 addresses within the quality limit, best first. The size is part of the address (/1280x720/).
+    private static func ranked(_ variants: Any?, _ quality: Quality) -> [String] {
+        func bitrate(_ v: [String: Any]) -> Int { intValue(v["bitrate"]) }
+        func lines(_ v: [String: Any]) -> Int {
+            let address = (v["url"] as? String) ?? ""
+            return min(Int(capture(#"/(\d+)x\d+/"#, address) ?? "") ?? 0, Int(capture(#"/\d+x(\d+)/"#, address) ?? "") ?? 0)
+        }
+        let mp4 = ((variants as? [[String: Any]]) ?? []).filter { ($0["content_type"] as? String) == "video/mp4" }
+        return quality.allowed(mp4, lines: lines).sorted { bitrate($0) > bitrate($1) }.compactMap { $0["url"] as? String }
+    }
 
     /// The original-size photo first, then the address as given.
     private static func photo(_ s: String) -> MediaItem? {

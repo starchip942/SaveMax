@@ -1,55 +1,187 @@
+import AVFoundation
 import Foundation
 
-/// TikTok: MusicallyDown's HD file (from before TikTok's compression), asked from the phone first,
-/// then through the same Cloudflare helper as the website, which also handles photo posts.
+/// TikTok. The best file is the one the creator uploaded, from before TikTok's compression. TikTok
+/// doesn't hand it out; TikWM does ("original" tasks), and MusicallyDown's and TikVid's HD buttons
+/// give that very same file. So TikWM is asked directly, with the other two as backups. After those come
+/// TikTok's own compressed versions, and last the Cloudflare helper.
 enum TikTok {
     static let helper = URL(string: "https://asafa.metesahin10.workers.dev/")!
+    static let headers = ["User-Agent": Net.desktopUA, "Referer": "https://www.tiktok.com/"]
 
-    static func extract(_ link: URL) async throws -> Extraction {
-        let headers = ["User-Agent": Net.desktopUA, "Referer": "https://www.tiktok.com/"]
-        // 1) MusicallyDown straight from the phone; 2) the helper (also does photo posts)
-        var phoneError: Error?
-        do {
-            let r = try await MusicallyDown.hdVideo(link)
-            return Extraction(items: [.video(RemoteFile(urls: r.urls, headers: headers))],
-                              note: r.hd ? "HD original" : "HD wasn't offered, saved best available")
-        } catch { phoneError = error }
+    static func methods(_ link: URL, _ quality: Quality) async -> [Method] {
+        let full = await resolve(link)
+        let tikwm = Method(name: "TikWM") { try await tikwmStandard(full, quality) }
+        let site = Method(name: "TikTok website") { try await website(full, quality) }
+        let own = Method(name: "SaveMax helper") { try await viaHelper(full) }
+        if full.path.contains("/photo/") { return [site, tikwm, own] }
 
-        do { return try await viaHelper(link, headers) } catch {
-            throw phoneError.map { AppError("\($0.localizedDescription) · helper: \(error.localizedDescription)") } ?? error
-        }
+        return [
+            Method(name: "TikWM original upload") { try await original(tikwmOriginal(full), quality) },
+            Method(name: "TikVid original upload") { try await original(tikvid(full), quality) },
+            Method(name: "MusicallyDown original upload") {
+                let r = try await MusicallyDown.hdVideo(full)
+                guard r.hd else { throw AppError("HD wasn't offered") }
+                return try await original(r.urls, quality)
+            },
+        ] + (quality == .best ? [tikwm, site] : [site, tikwm]) + [own]
     }
 
-    private static func viaHelper(_ link: URL, _ headers: [String: String]) async throws -> Extraction {
+    /// Short links (vm., vt., /t/) → the full address, which also tells videos and photo posts apart.
+    private static func resolve(_ link: URL) async -> URL {
+        if capture(#"/(?:video|photo)/(\d+)"#, link.path) != nil { return link }
+        guard let page = try? await Net.page(link, headers: headers),
+              capture(#"/(?:video|photo)/(\d+)"#, page.url.path) != nil else { return link }
+        return page.url
+    }
+
+    // MARK: the original upload
+
+    private static func original(_ urls: [URL], _ quality: Quality) async throws -> Extraction {
+        guard let first = urls.first else { throw AppError("no original file") }
+        guard await fits(first, quality) else { throw AppError("the original is above \(quality.rawValue)p") }
+        return Extraction(items: [.video(RemoteFile(urls: urls, headers: headers))])
+    }
+
+    /// Looks at the size of a video online without downloading it.
+    private static func fits(_ url: URL, _ quality: Quality) async -> Bool {
+        guard let cap = quality.cap else { return true }
+        let lines = try? await withTimeout(15) { () -> Int in
+            guard let track = try await AVURLAsset(url: url).loadTracks(withMediaType: .video).first else { return Int.max }
+            let size = try await track.load(.naturalSize)
+            return Int(min(size.width, size.height))
+        }
+        return (lines ?? Int.max) <= cap
+    }
+
+    /// TikWM allows about one request a second.
+    private static func tikwmCall(_ request: URLRequest) async throws -> [String: Any] {
+        for attempt in 1...3 {
+            let o = try await Net.json(request)
+            if intValue(o["code"]) == 0, let data = o["data"] as? [String: Any] { return data }
+            let message = (o["msg"] as? String) ?? "no answer"
+            guard attempt < 3, message.lowercased().contains("limit") else { throw AppError(message) }
+            try await Task.sleep(nanoseconds: 1_200_000_000)
+        }
+        throw AppError("no answer")
+    }
+
+    private static func tikwmOriginal(_ link: URL) async throws -> [URL] {
+        let ua = ["User-Agent": Net.desktopUA]
+        let task = try await tikwmCall(Net.postForm("https://www.tikwm.com/api/video/task/submit",
+                                                    ["url": link.absoluteString, "web": "1"], headers: ua))
+        guard let id = task["task_id"] as? String, var c = URLComponents(string: "https://www.tikwm.com/api/video/task/result") else {
+            throw AppError("no task")
+        }
+        c.queryItems = [URLQueryItem(name: "task_id", value: id)]
+        // Ready at once for most videos; new ones can take a few seconds.
+        for attempt in 0..<10 {
+            if attempt > 0 { try await Task.sleep(nanoseconds: 1_500_000_000) }
+            let result = try await tikwmCall(Net.request(c.url!, headers: ua))
+            let status = intValue(result["status"])
+            if status == 2 {
+                let detail = result["detail"] as? [String: Any] ?? [:]
+                let urls = ["play_url", "download_url"].compactMap { (detail[$0] as? String).flatMap(URL.init(string:)) }
+                if urls.isEmpty { throw AppError("no original file") }
+                return urls
+            }
+            if status > 2 { throw AppError("couldn't get the original") }
+        }
+        throw AppError("the original wasn't ready in time")
+    }
+
+    private static func tikvid(_ link: URL) async throws -> [URL] {
+        let o = try await Net.json(Net.postForm("https://tikvid.app/api/ajaxSearch", ["q": link.absoluteString, "lang": "en"],
+                                                headers: ["User-Agent": Net.desktopUA]))
+        guard let html = o["data"] as? String,
+              let re = try? NSRegularExpression(pattern: #"<a\b[^>]*href="([^"]+)"[^>]*>([\s\S]*?)</a>"#) else { throw AppError("no answer") }
+        for m in re.matches(in: html, range: NSRange(html.startIndex..., in: html)) {
+            guard let h = Range(m.range(at: 1), in: html), let t = Range(m.range(at: 2), in: html),
+                  html[t].contains("MP4 HD") else { continue }
+            let href = html[h].replacingOccurrences(of: "&amp;", with: "&")
+            return [MusicallyDown.directURL(href), URL(string: href)].compactMap { $0 }
+        }
+        throw AppError("HD wasn't offered")
+    }
+
+    // MARK: TikTok's own versions
+
+    private static func tikwmStandard(_ link: URL, _ quality: Quality) async throws -> Extraction {
+        let d = try await tikwmCall(Net.postForm("https://www.tikwm.com/api/", ["url": link.absoluteString, "hd": "1"],
+                                                 headers: ["User-Agent": Net.desktopUA]))
+        if let images = d["images"] as? [String], !images.isEmpty { return try photos(images.map { [$0] }) }
+        var urls = ["hdplay", "play"].compactMap { (d[$0] as? String).flatMap(URL.init(string:)) }
+        guard let hd = urls.first else { throw AppError("no video link") }
+        if urls.count > 1, await !fits(hd, quality) { urls.removeFirst() }
+        return Extraction(items: [.video(RemoteFile(urls: urls, headers: headers))])
+    }
+
+    /// The versions TikTok's own web player picks from.
+    private static func website(_ link: URL, _ quality: Quality) async throws -> Extraction {
+        let page = try await Net.page(link, headers: headers.merging(["Accept-Language": "en-US,en;q=0.9"]) { a, _ in a })
+        guard let mark = page.html.range(of: "__UNIVERSAL_DATA_FOR_REHYDRATION__"),
+              let open = page.html.range(of: ">", range: mark.upperBound..<page.html.endIndex),
+              let close = page.html.range(of: "</script>", range: open.upperBound..<page.html.endIndex),
+              let json = try? JSONSerialization.jsonObject(with: Data(page.html[open.upperBound..<close.lowerBound].utf8)),
+              let item = findObject("itemStruct", in: json) else { throw AppError("TikTok didn't show the post") }
+
+        if let images = (item["imagePost"] as? [String: Any])?["images"] as? [[String: Any]] {
+            return try photos(images.map { (($0["imageURL"] as? [String: Any])?["urlList"] as? [String]) ?? [] })
+        }
+
+        struct Version { let urls: [URL], lines: Int, bitrate: Int }
+        let video = item["video"] as? [String: Any] ?? [:]
+        let versions = ((video["bitrateInfo"] as? [[String: Any]]) ?? []).compactMap { b -> Version? in
+            // bytevc2 is TikTok's private codec; media-video-hvc1 files have no sound
+            guard let p = b["PlayAddr"] as? [String: Any], !((b["CodecType"] as? String) ?? "").contains("266"),
+                  !((p["UrlKey"] as? String) ?? "").contains("bytevc2") else { return nil }
+            let urls = ((p["UrlList"] as? [String]) ?? []).filter { !$0.contains("media-video-hvc1") }.compactMap(URL.init(string:))
+            guard !urls.isEmpty else { return nil }
+            return Version(urls: urls, lines: min(intValue(p["Width"]), intValue(p["Height"])), bitrate: intValue(b["Bitrate"]))
+        }
+        var urls = quality.allowed(versions) { $0.lines }.max { ($0.lines, $0.bitrate) < ($1.lines, $1.bitrate) }?.urls ?? []
+        if urls.isEmpty, let s = video["playAddr"] as? String, let u = URL(string: s) { urls = [u] }
+        guard !urls.isEmpty else { throw AppError("no video link") }
+
+        var h = headers   // the files are only given to whoever opened the page
+        h["Cookie"] = page.cookies.map { "\($0.key)=\($0.value)" }.joined(separator: "; ")
+        return Extraction(items: [.video(RemoteFile(urls: urls, headers: h))])
+    }
+
+    private static func photos(_ lists: [[String]]) throws -> Extraction {
+        // full-size JPEG first, WebP/HEIC last
+        func score(_ u: URL) -> Int {
+            let s = u.absoluteString.lowercased()
+            return s.contains("jpeg") || s.contains("jpg") ? 0 : (s.contains("webp") || s.contains("heic") ? 2 : 1)
+        }
+        let items: [MediaItem] = lists.compactMap { list in
+            let urls = list.compactMap(URL.init(string:)).sorted { score($0) < score($1) }
+            return urls.isEmpty ? nil : .photo(RemoteFile(urls: urls, headers: headers))
+        }
+        guard !items.isEmpty else { throw AppError("This photo post has no pictures") }
+        return Extraction(items: items)
+    }
+
+    // MARK: the Cloudflare helper (MusicallyDown from another address; also does photo posts)
+
+    private static func viaHelper(_ link: URL) async throws -> Extraction {
         var c = URLComponents(url: helper, resolvingAgainstBaseURL: false)!
         c.queryItems = [URLQueryItem(name: "url", value: link.absoluteString)]
         let o = try await Net.json(Net.request(c.url!))
         guard o["ok"] as? Bool == true else {
-            throw AppError((o["error"] as? String) ?? "The TikTok helper couldn't get this post")
+            throw AppError((o["error"] as? String) ?? "couldn't get this post")
         }
-
-        if (o["type"] as? String) == "photo" {
-            let images = (o["images"] as? [[String]]) ?? []
-            let items: [MediaItem] = images.compactMap { list in
-                let urls = list.compactMap(URL.init(string:))
-                return urls.isEmpty ? nil : .photo(RemoteFile(urls: urls, headers: headers))
-            }
-            guard !items.isEmpty else { throw AppError("This photo post has no pictures") }
-            return Extraction(items: items, note: "full-size photos")
-        }
+        if (o["type"] as? String) == "photo" { return try photos((o["images"] as? [[String]]) ?? []) }
 
         var urls: [URL] = []
         for key in ["direct", "proxied"] {
             if let s = o[key] as? String, let u = URL(string: s), !urls.contains(u) { urls.append(u) }
         }
-        guard let first = urls.first else { throw AppError("MusicallyDown gave no video link") }
+        guard let first = urls.first else { throw AppError("no video link") }
         // last resort: stream it through the helper
         var p = URLComponents(url: helper, resolvingAgainstBaseURL: false)!
         p.queryItems = [URLQueryItem(name: "file", value: first.absoluteString)]
         if let u = p.url { urls.append(u) }
-
-        let hd = (o["hd"] as? Bool) ?? false
-        return Extraction(items: [.video(RemoteFile(urls: urls, headers: headers))],
-                          note: hd ? "HD original" : "HD wasn't offered, saved best available")
+        return Extraction(items: [.video(RemoteFile(urls: urls, headers: headers))])
     }
 }

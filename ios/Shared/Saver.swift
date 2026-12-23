@@ -88,6 +88,31 @@ enum Saver {
         return out
     }
 
+    /// What was really saved, read from the file itself: "1080p60 H.265 · 19.4 MB".
+    static func describe(_ file: URL, isVideo: Bool) async -> String {
+        var parts: [String] = []
+        if isVideo, let track = try? await AVURLAsset(url: file).loadTracks(withMediaType: .video).first,
+           let (size, rate, formats) = try? await track.load(.naturalSize, .nominalFrameRate, .formatDescriptions) {
+            let fps = Int(rate.rounded())
+            var text = "\(Int(min(abs(size.width), abs(size.height))))p" + (fps > 30 ? "\(fps)" : "")
+            switch formats.first.map(CMFormatDescriptionGetMediaSubType) {
+            case kCMVideoCodecType_H264?: text += " H.264"
+            case kCMVideoCodecType_HEVC?, kCMVideoCodecType_DolbyVisionHEVC?: text += " H.265"
+            case kCMVideoCodecType_AV1?: text += " AV1"
+            default: break
+            }
+            parts.append(text)
+        } else if !isVideo, let src = CGImageSourceCreateWithURL(file as CFURL, nil),
+                  let p = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any],
+                  let w = p[kCGImagePropertyPixelWidth] as? Int, let h = p[kCGImagePropertyPixelHeight] as? Int {
+            parts.append("\(w)×\(h)")
+        }
+        if let bytes = (try? FileManager.default.attributesOfItem(atPath: file.path))?[.size] as? Int64 {
+            parts.append(String(format: "%.1f MB", Double(bytes) / 1_000_000))
+        }
+        return parts.joined(separator: " · ")
+    }
+
     static func add(_ file: URL, isVideo: Bool, date: Date) async throws {
         try await PHPhotoLibrary.shared().performChanges {
             let request = PHAssetCreationRequest.forAsset()

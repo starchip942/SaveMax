@@ -43,6 +43,7 @@ enum Downloader {
                     let data = try Data(contentsOf: tmp)
                     try? FileManager.default.removeItem(at: tmp)
                     guard !data.isEmpty else { throw AppError("YouTube sent an empty piece") }
+                    guard Int64(data.count) <= end - start + 1 else { throw AppError("YouTube sent the wrong piece") }
                     try handle.write(contentsOf: data)
                     start += Int64(data.count)
                     break
@@ -67,6 +68,8 @@ final class FileDownload: NSObject, URLSessionDownloadDelegate {
     func run(_ request: URLRequest) async throws -> URL {
         let config = URLSessionConfiguration.default
         config.timeoutIntervalForRequest = 60
+        config.httpShouldSetCookies = false   // so a Cookie header we set ourselves is sent as is
+        config.httpCookieStorage = nil
         let session = URLSession(configuration: config, delegate: self, delegateQueue: nil)
         defer { session.finishTasksAndInvalidate() }
         return try await withTaskCancellationHandler {

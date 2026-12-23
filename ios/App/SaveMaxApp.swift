@@ -26,7 +26,7 @@ struct ContentView: View {
             List {
                 Section {
                     VStack(alignment: .leading, spacing: 12) {
-                        Text("Copy a TikTok, YouTube, X or Instagram link, then open SaveMax, or tap Share → SaveMax in the app. It saves the full-quality video to Photos by itself.")
+                        Text("Copy a TikTok, YouTube, X or Instagram link, then open SaveMax, or tap Share → SaveMax in the app. It saves to Photos by itself, in the quality picked here.")
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                         PasteButton(payloadType: String.self) { strings in
@@ -37,6 +37,9 @@ struct ContentView: View {
                         .buttonBorderShape(.capsule)
                     }
                     .padding(.vertical, 4)
+                    Picker("Quality", selection: $model.quality) {
+                        ForEach(Quality.allCases) { Text($0.label).tag($0) }
+                    }
                 }
 
                 if !model.jobs.isEmpty {
@@ -79,6 +82,15 @@ struct JobRow: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text(job.link.absoluteString).font(.footnote).lineLimit(1).truncationMode(.middle)
                 Text(job.detail).font(.caption).foregroundStyle(job.state == .failed ? .red : .secondary)
+                if let method = job.method {
+                    Label(method, systemImage: "arrow.down.circle").font(.caption).foregroundStyle(.secondary)
+                }
+                if !job.skipped.isEmpty {
+                    DisclosureGroup("Tried first: \(job.skipped.count)") {
+                        Text(job.skipped.joined(separator: "\n")).frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .font(.caption2).foregroundStyle(.secondary)
+                }
                 if job.state == .working {
                     if let p = job.progress { ProgressView(value: p) } else { ProgressView().controlSize(.small) }
                 }

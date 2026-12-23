@@ -6,14 +6,19 @@ struct Job: Identifiable {
     let id = UUID()
     let link: URL
     let platform: Platform
+    var quality: Quality
     var state: State = .waiting
     var detail = "Waiting…"
     var progress: Double? = nil
+    var method: String? = nil
+    var skipped: [String] = []
 }
 
 @MainActor
 final class AppModel: ObservableObject {
     @Published var jobs: [Job] = []
+    /// Used for every new link; remembered between launches.
+    @Published var quality = Quality.saved { didSet { Quality.saved = quality } }
     private var running = false
     private let defaults = UserDefaults.standard
 
@@ -54,7 +59,7 @@ final class AppModel: ObservableObject {
         let key = url.absoluteString
         if automatic && (seen.contains(key) || jobs.contains { $0.link == url && $0.state != .failed }) { return false }
         seen.append(key)
-        jobs.insert(Job(link: url, platform: platform), at: 0)
+        jobs.insert(Job(link: url, platform: platform, quality: quality), at: 0)
         Task { await runQueue() }
         return true
     }
@@ -64,6 +69,7 @@ final class AppModel: ObservableObject {
     func retry(_ job: Job) {
         guard let i = jobs.firstIndex(where: { $0.id == job.id }) else { return }
         jobs[i].state = .waiting
+        jobs[i].quality = quality
         jobs[i].detail = "Waiting…"
         Task { await runQueue() }
     }
@@ -71,11 +77,18 @@ final class AppModel: ObservableObject {
     private func runQueue() async {
         guard !running else { return }
         running = true
-        let bg = UIApplication.shared.beginBackgroundTask(withName: "save") {}
+        // iOS stops the app for good if this isn't ended when its time is up.
+        var bg = UIBackgroundTaskIdentifier.invalid
+        func endBackground() {
+            guard bg != .invalid else { return }
+            UIApplication.shared.endBackgroundTask(bg)
+            bg = .invalid
+        }
+        bg = UIApplication.shared.beginBackgroundTask(withName: "save") { MainActor.assumeIsolated { endBackground() } }
         while let i = jobs.lastIndex(where: { $0.state == .waiting }) {
             await process(jobs[i].id)
         }
-        UIApplication.shared.endBackgroundTask(bg)
+        endBackground()
         running = false
     }
 
@@ -87,10 +100,11 @@ final class AppModel: ObservableObject {
         guard let job = jobs.first(where: { $0.id == id }) else { return }
         update(id) { $0.state = .working; $0.detail = "Finding the best quality…"; $0.progress = nil }
         do {
-            let summary = try await Pipeline.run(job.link, platform: job.platform) { [weak self] text, progress in
+            let result = try await Pipeline.run(job.link, platform: job.platform, quality: job.quality) { [weak self] text, progress in
                 self?.update(id) { $0.detail = text; $0.progress = progress }
             }
-            update(id) { $0.state = .done; $0.progress = nil; $0.detail = summary }
+            update(id) { $0.state = .done; $0.progress = nil; $0.detail = result.summary
+                $0.method = result.method; $0.skipped = result.skipped }
         } catch {
             update(id) { $0.state = .failed; $0.progress = nil; $0.detail = error.localizedDescription }
         }

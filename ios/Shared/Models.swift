@@ -1,4 +1,5 @@
 import Foundation
+import Security
 
 enum Platform: String {
     case tiktok = "TikTok", youtube = "YouTube", twitter = "X", instagram = "Instagram"
@@ -34,13 +35,83 @@ struct RemoteFile {
 
 enum MediaItem {
     case video(RemoteFile)                          // one file with sound
-    case split(video: RemoteFile, audio: RemoteFile) // picture and sound come separately, joined after
+    /// Picture and sound come separately and are joined after. `backup` is a single file with both.
+    case split(video: RemoteFile, audio: RemoteFile, backup: RemoteFile?)
     case photo(RemoteFile)
 }
 
-struct Extraction {
-    var items: [MediaItem]
-    var note: String? = nil   // e.g. "2160p60 AV1"
+struct Extraction { var items: [MediaItem] }
+
+/// One way of getting a post. A platform lists its methods best first; if one fails, also halfway
+/// through its download, the next one is tried. `name` is what the app shows after saving.
+struct Method {
+    let name: String
+    let find: () async throws -> Extraction
+}
+
+/// The quality picked on the main screen. It's remembered, so pasting still saves right away.
+enum Quality: Int, CaseIterable, Identifiable {
+    case best = 0, p2160 = 2160, p1440 = 1440, p1080 = 1080, p720 = 720, p480 = 480
+
+    var id: Int { rawValue }
+    /// The most lines allowed on the short side, nil for no limit.
+    var cap: Int? { self == .best ? nil : rawValue }
+    var label: String {
+        switch self {
+        case .best: return "Best available"
+        case .p2160: return "Up to 4K"
+        default: return "Up to \(rawValue)p"
+        }
+    }
+
+    /// The versions within the limit. If all are above it, the smallest ones.
+    func allowed<T>(_ list: [T], lines: (T) -> Int) -> [T] {
+        guard let cap else { return list }
+        let fitting = list.filter { lines($0) <= cap }
+        if !fitting.isEmpty { return fitting }
+        let smallest = list.map(lines).min()
+        return list.filter { lines($0) == smallest }
+    }
+
+    private static let key = "quality"
+    /// Kept in the shared keychain too, because the Share button can't read the app's own settings.
+    static var saved: Quality {
+        get {
+            let shared = SharedKeychain.read(key).flatMap { String(data: $0, encoding: .utf8) }.flatMap(Int.init)
+            return Quality(rawValue: shared ?? UserDefaults.standard.integer(forKey: key)) ?? .best
+        }
+        set {
+            UserDefaults.standard.set(newValue.rawValue, forKey: key)
+            SharedKeychain.write(Data(String(newValue.rawValue).utf8), key)
+        }
+    }
+}
+
+/// Small values the app and the Share button both need.
+enum SharedKeychain {
+    static let group = "C295W4CBW6.com.metesahin.savemax.shared"
+
+    private static func base(_ service: String) -> [CFString: Any] {
+        [kSecClass: kSecClassGenericPassword, kSecAttrService: service, kSecAttrAccessGroup: group]
+    }
+
+    static func read(_ service: String) -> Data? {
+        var q = base(service)
+        q[kSecReturnData] = true
+        var out: CFTypeRef?
+        guard SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess else { return nil }
+        return out as? Data
+    }
+
+    /// nil removes the value.
+    static func write(_ data: Data?, _ service: String) {
+        SecItemDelete(base(service) as CFDictionary)
+        guard let data else { return }
+        var add = base(service)
+        add[kSecValueData] = data
+        add[kSecAttrAccessible] = kSecAttrAccessibleAfterFirstUnlock
+        SecItemAdd(add as CFDictionary, nil)
+    }
 }
 
 struct AppError: LocalizedError {
@@ -72,7 +143,7 @@ enum Net {
 
     static let session: URLSession = {
         let c = URLSessionConfiguration.default
-        c.timeoutIntervalForRequest = 60
+        c.timeoutIntervalForRequest = 20   // only small lookups; a dead service shouldn't hold up the next method
         c.httpShouldSetCookies = false
         c.httpCookieAcceptPolicy = .never
         return URLSession(configuration: c)
@@ -94,11 +165,70 @@ enum Net {
         return data
     }
 
+    /// Body for a normal web form.
+    static func form(_ fields: [String: String]) -> Data {
+        let safe = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
+        func esc(_ s: String) -> String { s.addingPercentEncoding(withAllowedCharacters: safe) ?? "" }
+        return Data(fields.map { "\(esc($0.key))=\(esc($0.value))" }.joined(separator: "&").utf8)
+    }
+
+    static func postForm(_ address: String, _ fields: [String: String], headers: [String: String] = [:]) -> URLRequest {
+        var h = headers
+        h["Content-Type"] = "application/x-www-form-urlencoded; charset=UTF-8"
+        return request(URL(string: address)!, method: "POST", headers: h, body: form(fields))
+    }
+
+    /// A page's text, where it ended up after redirects, and the cookies it set.
+    static func page(_ url: URL, headers: [String: String]) async throws -> (html: String, url: URL, cookies: [String: String]) {
+        let (data, response) = try await session.data(for: request(url, headers: headers))
+        guard let h = response as? HTTPURLResponse, (200..<300).contains(h.statusCode) else {
+            throw AppError("\(url.host ?? "The server") said \((response as? HTTPURLResponse)?.statusCode ?? 0)")
+        }
+        var jar: [String: String] = [:]
+        if let fields = h.allHeaderFields as? [String: String] {
+            for c in HTTPCookie.cookies(withResponseHeaderFields: fields, for: h.url ?? url) { jar[c.name] = c.value }
+        }
+        return (String(decoding: data, as: UTF8.self), h.url ?? url, jar)
+    }
+
     static func json(_ r: URLRequest) async throws -> [String: Any] {
         let data = try await data(r)
         guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             throw AppError("Unexpected answer from \(r.url?.host ?? "the server")")
         }
         return object
+    }
+}
+
+/// JSON numbers sometimes arrive as text.
+func intValue(_ v: Any?) -> Int {
+    if let i = v as? Int { return i }
+    if let d = v as? Double { return Int(d) }
+    if let s = v as? String { return Int(s) ?? 0 }
+    return 0
+}
+
+/// First dictionary stored under `key`, however deep it is.
+func findObject(_ key: String, in value: Any, depth: Int = 0) -> [String: Any]? {
+    guard depth < 60 else { return nil }
+    if let d = value as? [String: Any] {
+        if let hit = d[key] as? [String: Any] { return hit }
+        for v in d.values { if let hit = findObject(key, in: v, depth: depth + 1) { return hit } }
+    } else if let a = value as? [Any] {
+        for v in a { if let hit = findObject(key, in: v, depth: depth + 1) { return hit } }
+    }
+    return nil
+}
+
+/// Stops waiting after `seconds`.
+func withTimeout<T: Sendable>(_ seconds: Double, _ work: @escaping @Sendable () async throws -> T) async throws -> T {
+    try await withThrowingTaskGroup(of: T.self) { group in
+        group.addTask { try await work() }
+        group.addTask {
+            try await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+            throw AppError("took too long")
+        }
+        defer { group.cancelAll() }
+        return try await group.next()!
     }
 }

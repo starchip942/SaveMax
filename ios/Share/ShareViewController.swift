@@ -28,14 +28,15 @@ final class ShareViewController: UIViewController {
         }
         state.platform = platform
         do {
-            let summary = try await Pipeline.run(link, platform: platform) { [weak self] text, progress in
+            let result = try await Pipeline.run(link, platform: platform, quality: state.quality) { [weak self] text, progress in
                 self?.state.text = text
                 self?.state.progress = progress
             }
             state.done = true
             state.progress = nil
-            state.text = summary
-            try? await Task.sleep(nanoseconds: 1_200_000_000)
+            state.text = result.summary
+            state.method = result.method
+            try? await Task.sleep(nanoseconds: 1_800_000_000)
             finish()
         } catch {
             state.fail(error.localizedDescription)
@@ -67,6 +68,8 @@ final class ShareViewController: UIViewController {
     @Published var done = false
     @Published var failed = false
     @Published var platform: Platform?
+    @Published var method: String?
+    let quality = Quality.saved
 
     func fail(_ message: String) {
         text = message
@@ -93,9 +96,12 @@ struct ShareView: View {
             }
             .font(.system(size: 44))
             Text(state.text).multilineTextAlignment(.center).padding(.horizontal)
+            if let method = state.method {
+                Label(method, systemImage: "arrow.down.circle").font(.caption).foregroundStyle(.secondary)
+            }
             if !state.done && !state.failed {
                 if let p = state.progress { ProgressView(value: p).padding(.horizontal, 40) } else { ProgressView() }
-                Text("Keep this open until it's saved").font(.caption).foregroundStyle(.secondary)
+                Text("\(state.quality.label) · keep this open until it's saved").font(.caption).foregroundStyle(.secondary)
             }
             Spacer()
             Button(state.failed || state.done ? "Close" : "Cancel", action: close)
