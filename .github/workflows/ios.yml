@@ -12,6 +12,10 @@ on:
     branches: [main]
     paths: ["ios/**", ".github/workflows/ios.yml"]
   workflow_dispatch:
+    inputs:
+      only:
+        description: One test to run, such as test4SettingsAndSignIn (empty for all)
+        required: false
 
 permissions:
   contents: read
@@ -73,9 +77,11 @@ jobs:
           xcrun simctl boot "$id" && xcrun simctl bootstatus "$id" > /dev/null
           xcrun simctl list devices booted
       - name: Use the app
+        env:
+          ONLY: ${{ inputs.only }}
         run: |
           xcodebuild test -project SaveMax.xcodeproj -scheme SaveMaxTests -destination "id=$SIM" -derivedDataPath dd \
-            -resultBundlePath result.xcresult CODE_SIGNING_ALLOWED=NO > test.log 2>&1 || failed=1
+            ${ONLY:+"-only-testing:SaveMaxTests/SaveMaxTests/$ONLY"} -resultBundlePath result.xcresult CODE_SIGNING_ALLOWED=NO > test.log 2>&1 || failed=1
           grep -E "error:|SCREEN |Test Case .*(passed|failed)|TEST (SUCCEEDED|FAILED)" test.log || tail -50 test.log
           exit ${failed:-0}
       - name: What's in Photos now

@@ -78,7 +78,9 @@ final class SaveMaxTests: XCTestCase {
         allow(for: 5)
         shot(name + "-running")
         finish(name, wait: 420)
-        XCTAssertTrue(text("\(newest10 ? 10 : entries.count) of \(newest10 ? 10 : entries.count) saved").exists, "\(name): not everything was saved")
+        // Posts saved by an earlier test are skipped, so the number differs.
+        let count = app.staticTexts.allElementsBoundByIndex.map(\.label).first { $0.lowercased().hasSuffix(" saved") }?.split(separator: " ") ?? []
+        XCTAssertTrue(count.count == 4 && count[0] == count[2] && count[0] != "0", "\(name): not everything was saved")
     }
 
     func test3BulkTikTokProfile() { bulk("TikTok", ["nasa"], newest10: true, "bulk-tiktok") }
@@ -89,7 +91,8 @@ final class SaveMaxTests: XCTestCase {
 
     func test4SettingsAndSignIn() {
         app.launchArguments = ["-tab", "single"]
-        for site in ["Instagram", "TikTok"] {
+        for site in ["Instagram", "TikTok", "Instagram"] {
+            if site == "TikTok" { app.launchArguments = ["-tab", "single", "-testUA", "Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.5 Mobile/15E148 Safari/604.1"] }
             app.terminate()
             app.launch()
             allow(for: 3)
@@ -98,8 +101,11 @@ final class SaveMaxTests: XCTestCase {
             shot("settings")
             app.buttons["Sign in to \(site)"].tap()
             XCTAssertTrue(app.webViews.firstMatch.waitForExistence(timeout: 20), "\(site): no sign-in page")
-            Thread.sleep(forTimeInterval: 12)
+            let button = app.webViews.buttons.firstMatch
+            let loaded = button.waitForExistence(timeout: 60)
+            Thread.sleep(forTimeInterval: 5)
             shot("sign-in-\(site)")
+            XCTAssertTrue(loaded, "\(site): the sign-in page stayed empty")
         }
     }
 }

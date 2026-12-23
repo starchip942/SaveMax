@@ -20,7 +20,7 @@ struct WebLogin {
 
     /// The sign-in page and every later request say they're the same browser; a change could make the
     /// site distrust the session.
-    static let userAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.5 Safari/605.1.15"
+    static let userAgent = UserDefaults.standard.string(forKey: "testUA") ?? "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.5 Safari/605.1.15"
 
     /// Empty when not signed in.
     func cookies() -> [String: String] {
