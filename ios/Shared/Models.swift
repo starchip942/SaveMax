@@ -143,14 +143,6 @@ struct AppError: LocalizedError {
     var errorDescription: String? { message }
 }
 
-func debugNote(_ s: String) {
-    #if DEBUG
-    let url = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("debug.txt")
-    if !FileManager.default.fileExists(atPath: url.path) { FileManager.default.createFile(atPath: url.path, contents: nil) }
-    if let h = try? FileHandle(forWritingTo: url) { h.seekToEndOfFile(); h.write(Data((s + "\n").utf8)); try? h.close() }
-    #endif
-}
-
 /// The site no longer accepts the saved sign-in.
 struct SignedOut: Error {}
 

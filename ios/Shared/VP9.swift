@@ -50,29 +50,24 @@ enum VP9 {
         guard writer.startWriting() else { throw writer.error ?? AppError("couldn't start converting") }
         writer.startSession(atSourceTime: .zero)
 
-        var decoding = 0.0, waiting = 0.0, copying = 0.0; let began = Date()
-        func timed<T>(_ sum: inout Double, _ work: () throws -> T) rethrows -> T { let t = Date(); defer { sum += Date().timeIntervalSince(t) }; return try work() }
         for (n, sample) in file.samples.enumerated() {
             try Task.checkCancellation()
             if free > 0 && n % 30 == 0 && os_proc_available_memory() < 12_000_000 { throw AppError("not enough memory here to convert to 1080p") }
             try autoreleasepool {
-                guard let image = try timed(&decoding, { try decoder.decode(file.data(sample)) }) else { return }
-                try timed(&waiting) {
-                    while !input.isReadyForMoreMediaData {
-                        if writer.status != .writing { throw writer.error ?? AppError("converting was cut off") }
-                        try Task.checkCancellation()
-                        Thread.sleep(forTimeInterval: 0.002)
-                    }
+                guard let image = try decoder.decode(file.data(sample)) else { return }
+                while !input.isReadyForMoreMediaData {
+                    if writer.status != .writing { throw writer.error ?? AppError("converting was cut off") }
+                    try Task.checkCancellation()
+                    Thread.sleep(forTimeInterval: 0.002)
                 }
                 var made: CVPixelBuffer?
                 guard let pool = adaptor.pixelBufferPool, CVPixelBufferPoolCreatePixelBuffer(nil, pool, &made) == kCVReturnSuccess,
                       let buffer = made else { throw writer.error ?? AppError("no memory for the picture") }
-                try timed(&copying) { try copy(image, to: buffer, file.width, file.height) }
+                try copy(image, to: buffer, file.width, file.height)
                 guard adaptor.append(buffer, withPresentationTime: CMTime(value: sample.time, timescale: file.timescale)) else {
                     throw writer.error ?? AppError("converting was cut off")
                 }
             }
-            if n % 100 == 0 { debugNote("vp9 \(n) of \(file.samples.count): \(Date().timeIntervalSince(began)) s, decoding \(decoding), waiting for the encoder \(waiting), copying \(copying)") }
             if n % 15 == 0 { progress(Double(n) / Double(file.samples.count)) }
         }
 

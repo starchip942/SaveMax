@@ -58,6 +58,11 @@ struct PicturePicker: View {
                 .font(.subheadline)
                 .buttonStyle(.borderless)
             }
+            Button { choice.save() } label: {
+                Text(choice.picked.count == all ? "Save all \(all)" : "Save \(choice.picked.count) of \(all)").frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(choice.picked.isEmpty)
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 90), spacing: 8)], spacing: 8) {
                 ForEach(choice.previews.indices, id: \.self) { n in
                     Button { choice.toggle(n) } label: { PictureTile(preview: choice.previews[n], isPicked: choice.picked.contains(n)) }
@@ -66,11 +71,6 @@ struct PicturePicker: View {
                         .accessibilityAddTraits(choice.picked.contains(n) ? .isSelected : [])
                 }
             }
-            Button { choice.save() } label: {
-                Text(choice.picked.count == all ? "Save all \(all)" : "Save \(choice.picked.count) of \(all)").frame(maxWidth: .infinity)
-            }
-            .buttonStyle(.borderedProminent)
-            .disabled(choice.picked.isEmpty)
         }
         .padding(.vertical, 4)
     }
