@@ -77,5 +77,5 @@ targets:
               NSExtensionActivationSupportsText: true
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.metesahin.savemax.share
+        PRODUCT_BUNDLE_IDENTIFIER: com.metesahin.savemax.C295W4CBW6.share   # the ID registered with Apple
         CODE_SIGN_ENTITLEMENTS: Share/Share.entitlements

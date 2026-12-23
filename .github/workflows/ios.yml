@@ -4,8 +4,8 @@ name: SaveMax iOS app
 # without them unsigned. The keys only exist as GitHub secrets, never in this repo:
 #   IOS_CERT_P12_BASE64       certificate with its private key (.p12)
 #   IOS_CERT_PASSWORD         the password of that .p12
-#   IOS_APP_PROFILE_BASE64    provisioning profile for com.metesahin.savemax
-#   IOS_SHARE_PROFILE_BASE64  provisioning profile for com.metesahin.savemax.share
+#   IOS_APP_PROFILE_BASE64    provisioning profile for the app
+#   IOS_SHARE_PROFILE_BASE64  provisioning profile for the Share button (its ID starts with the app's ID)
 on:
   push:
     branches: [main]
