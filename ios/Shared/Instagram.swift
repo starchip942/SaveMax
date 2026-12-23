@@ -66,6 +66,8 @@ enum Instagram {
             if let audio = dash.audio {
                 return .split(video: video, audio: RemoteFile(urls: [audio], headers: headersCDN), backup: single)
             }
+            // no sound in the list: fine for silent posts, otherwise the single file has it
+            if let single, (m["has_audio"] as? Bool) != false { return .video(single) }
             return .video(RemoteFile(urls: [dash.video] + (single?.urls ?? []), headers: headersCDN))
         }
         if let single { return .video(single) }
@@ -93,6 +95,8 @@ enum Instagram {
             "User-Agent": Net.desktopUA, "X-IG-App-ID": appID, "X-ASBD-ID": "359341", "X-IG-WWW-Claim": "0",
             "X-FB-LSD": lsd, "X-FB-Friendly-Name": name, "X-Requested-With": "XMLHttpRequest",
             "Origin": "https://www.instagram.com", "Referer": "https://www.instagram.com/p/\(code)/",
+            // without these Instagram answers with its start page
+            "Sec-Fetch-Site": "same-origin", "Sec-Fetch-Mode": "cors", "Sec-Fetch-Dest": "empty",
         ]))
         return try visitorPost(o, quality)
     }
@@ -100,7 +104,10 @@ enum Instagram {
     /// The same data, when Instagram puts it in the page itself.
     private static func fromPage(_ code: String, _ quality: Quality) async throws -> Extraction {
         let page = try await Net.page(URL(string: "https://www.instagram.com/p/\(code)/")!,
-                                      headers: ["User-Agent": Net.desktopUA, "Accept-Language": "en-US,en;q=0.9"])
+                                      headers: [
+            "User-Agent": Net.desktopUA, "Accept-Language": "en-US,en;q=0.9", "Accept": "text/html,application/xhtml+xml",
+            "Sec-Fetch-Site": "none", "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document", "Upgrade-Insecure-Requests": "1",
+        ])
         if page.url.path.hasPrefix("/accounts/login") { throw AppError("Instagram asks to sign in") }
         for part in page.html.components(separatedBy: "<script").dropFirst() where part.contains("xig_polaris_media") {
             guard let open = part.range(of: ">"), let close = part.range(of: "</script>"), open.upperBound <= close.lowerBound,

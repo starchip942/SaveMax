@@ -17,7 +17,7 @@ enum Pipeline {
         let methods: [Method]
         switch platform {
         case .tiktok: methods = await TikTok.methods(link, quality)
-        case .youtube: methods = try await YouTube.methods(link, quality)
+        case .youtube: methods = try YouTube.methods(link, quality)
         case .twitter: methods = try Twitter.methods(link, quality)
         case .instagram: methods = try await Instagram.methods(link, quality)
         }

@@ -46,12 +46,11 @@ enum YouTube {
         return capture(#"/(?:shorts|live|embed|v)/([A-Za-z0-9_-]{11})"#, u.path)
     }
 
-    static func methods(_ link: URL, _ quality: Quality) async throws -> [Method] {
+    static func methods(_ link: URL, _ quality: Quality) throws -> [Method] {
         guard let id = videoID(link) else { throw AppError("Couldn't find the video in that YouTube link") }
-        let visitor = try? await visitorID()
         return clients.map { client in
             Method(name: label(client)) {
-                let player = try await fetchPlayer(id, client, visitor)
+                let player = try await fetchPlayer(id, client, try? await visitorID())
                 let playability = player["playabilityStatus"] as? [String: Any]
                 guard (playability?["status"] as? String) == "OK" else {
                     throw AppError((playability?["reason"] as? String) ?? "YouTube won't play this video here")
