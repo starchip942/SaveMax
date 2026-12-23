@@ -48,7 +48,7 @@ targets:
           - UIInterfaceOrientationLandscapeRight
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.metesahin.savemax
+        PRODUCT_BUNDLE_IDENTIFIER: com.metesahin.savemax.C295W4CBW6   # the ID registered with Apple
         SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: NO
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         CODE_SIGN_ENTITLEMENTS: App/SaveMax.entitlements
@@ -77,5 +77,5 @@ targets:
               NSExtensionActivationSupportsText: true
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.metesahin.savemax.C295W4CBW6.share   # the ID registered with Apple
+        PRODUCT_BUNDLE_IDENTIFIER: com.metesahin.savemax.C295W4CBW6.share
         CODE_SIGN_ENTITLEMENTS: Share/Share.entitlements
