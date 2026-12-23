@@ -10,13 +10,10 @@ sqlite3 "$db" "SELECT datetime(ZDATECREATED+978307200,'unixepoch'), datetime(ZAD
   FROM ZASSET ORDER BY ZDATECREATED DESC LIMIT 90;"
 echo "== Saved, but not placed by the moment of saving (should be 0)"
 sqlite3 "$db" "SELECT count(*) FROM ZASSET WHERE ZADDEDDATE > (SELECT max(ZADDEDDATE) FROM ZASSET) - 7200 AND abs(ZDATECREATED-ZADDEDDATE) > 30 AND ZDATECREATED > 0 AND ZADDEDDATE > strftime('%s','now')-978307200-7200;"
+command -v exiftool > /dev/null || { echo "(exiftool is missing, so the files' metadata isn't shown)"; exit 0; }
 echo "== Metadata left in the files"
 find "$media/DCIM" -type f -mmin -90 | sort | while read -r f; do
   echo "-- $(basename "$f")"
-  case "$f" in
-    *.MP4|*.mp4|*.MOV|*.mov)
-      ffprobe -v error -show_entries stream=codec_name,width,height,r_frame_rate:format=duration:format_tags -of compact "$f" ;;
-  esac
-  exiftool -s -G1 -time:all -gps:all -Comment -Software -Artist -Description -Title -Copyright -Make -Model -Orientation -FileType -ImageSize \
+  exiftool -s -G1 -time:all -gps:all -Comment -Software -Artist -Description -Title -Copyright -Make -Model -Orientation -FileType -ImageSize -CompressorID -VideoFrameRate -AudioFormat -Duration \
     -XMP:all -IPTC:all --System:all "$f" || true
 done

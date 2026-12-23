@@ -41,7 +41,7 @@ jobs:
       - name: VP9 decoder
         if: steps.vpx.outputs.cache-hit != 'true'
         run: bash VPX/build.sh
-      - run: brew install xcodegen && xcodegen generate
+      - run: bash generate.sh
       - name: Build
         run: |
           xcodebuild -project SaveMax.xcodeproj -scheme SaveMax -configuration Release -sdk iphoneos \
@@ -89,7 +89,10 @@ jobs:
       - name: VP9 decoder
         if: steps.vpx.outputs.cache-hit != 'true'
         run: bash VPX/build.sh
-      - run: brew install xcodegen exiftool ffmpeg > /dev/null && xcodegen generate
+      - run: bash generate.sh
+      - run: brew install --force-bottle exiftool > /dev/null || true   # only for the check of Photos
+        timeout-minutes: 3
+        continue-on-error: true
       - name: Start a simulator
         run: |
           id=$(xcrun simctl list devices available -j | jq -r '[.devices | to_entries[] | select(.key | contains("iOS")) | .value[] | select(.name | startswith("iPhone"))] | last | .udid')
