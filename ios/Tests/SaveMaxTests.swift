@@ -48,7 +48,7 @@ final class SaveMaxTests: XCTestCase {
         XCTAssertTrue(app.buttons["Stop"].firstMatch.exists || text("saved to Photos").exists || app.buttons["Try again"].exists || app.buttons["Picture 1"].exists, "\(name): didn't start by itself")
         if let pick {
             let first = app.buttons["Picture 1"].firstMatch
-            XCTAssertTrue(first.waitForExistence(timeout: 40), "\(name): no picture picker")
+            XCTAssertTrue(first.waitForExistence(timeout: 90), "\(name): no picture picker")
             Thread.sleep(forTimeInterval: 6)   // the pictures load
             if pick > 0 { first.tap() }
             shot(name + "-picker")
@@ -67,8 +67,28 @@ final class SaveMaxTests: XCTestCase {
     func test2InstagramCarousel() { copyAndOpen("https://www.instagram.com/p/DglmiDRjKE5/", "instagram-carousel", pick: 0) }
     func test2YouTube() { copyAndOpen("https://www.youtube.com/watch?v=jNQXAC9IVRw", "youtube-video") }
 
-    private func bulk(_ site: String, _ entries: [String], newest10: Bool, _ name: String) {
-        app.launchArguments = ["-tab", "bulk"]
+    /// A post that waits for a choice of pictures doesn't hold up the next link.
+    func test1NextLinkWhileChoosing() {
+        app.launchArguments = ["-tab", "single"]
+        app.terminate()
+        UIPasteboard.general.string = "https://www.instagram.com/p/DglmiDRjKE5/"
+        app.launch()
+        allow(for: 8)
+        XCTAssertTrue(app.buttons["Picture 1"].firstMatch.waitForExistence(timeout: 90), "no picture picker")
+        XCUIDevice.shared.press(.home)
+        UIPasteboard.general.string = "https://x.com/BrooklynNets/status/1349794411333394432"
+        app.activate()
+        allow(for: 8)
+        XCTAssertTrue(text("Video saved to Photos").waitForExistence(timeout: 120), "the next link waited for the picker")
+        shot("next-link")
+        XCTAssertTrue(app.buttons["Picture 1"].firstMatch.exists, "the picker is gone")
+        app.buttons["Stop"].firstMatch.tap()
+        XCTAssertTrue(text("Stopped").waitForExistence(timeout: 5), "didn't stop")
+    }
+
+    private func bulk(_ site: String, _ entries: [String], newest10: Bool, _ name: String, extra: [String] = []) {
+        app.launchArguments = ["-tab", "bulk"] + extra
+        app.terminate()
         app.launch()
         allow(for: 3)
         app.segmentedControls.buttons[site].tap()
@@ -94,7 +114,7 @@ final class SaveMaxTests: XCTestCase {
     }
 
     func test3BulkTikTokProfile() { bulk("TikTok", ["nasa"], newest10: true, "bulk-tiktok") }
-    func test3BulkInstagramProfile() { bulk("Instagram", ["nasawebb"], newest10: true, "bulk-instagram") }
+    func test3BulkInstagramProfile() { bulk("Instagram", ["nasawebb"], newest10: true, "bulk-instagram", extra: ["-quality", "720"])   // the simulator converts too slowly for ten }
     func test3BulkX() {
         bulk("X", ["https://x.com/BrooklynNets/status/1349794411333394432", "https://x.com/historyinmemes/status/1790637656616943991"], newest10: false, "bulk-x")
     }

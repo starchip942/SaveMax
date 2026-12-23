@@ -24,8 +24,9 @@ final class AppModel: ObservableObject {
     /// Puts a copied link in the Bulk download box. Used instead of saving at once while that tab is open.
     var collect: ((String) -> Void)?
     private var onBulkTab: Bool { defaults.string(forKey: "tab") == "bulk" }   // the app remembers the open tab there
-    private var running = false
-    private var current: (id: UUID, work: Task<Pipeline.Outcome, Error>)?
+    /// Links are saved one after another, but one that waits for a choice of pictures doesn't hold up the rest.
+    private var active: UUID?
+    private var works: [UUID: Task<Pipeline.Outcome, Error>] = [:]
     private let defaults = UserDefaults.standard
 
     init() {
@@ -87,7 +88,7 @@ final class AppModel: ObservableObject {
         if automatic && seen.contains(key) { return false }
         unfinished[key] = tries
         jobs.insert(Job(link: url, platform: platform, quality: quality), at: 0)
-        Task { await runQueue() }
+        startNext()
         return true
     }
 
@@ -99,12 +100,12 @@ final class AppModel: ObservableObject {
         jobs[i].quality = quality
         jobs[i].detail = "Waiting…"
         unfinished[job.link.absoluteString] = 1
-        Task { await runQueue() }
+        startNext()
     }
 
     func stop(_ job: Job) {
-        if current?.id == job.id {
-            current?.work.cancel()
+        if let work = works[job.id] {
+            work.cancel()
         } else {
             unfinished[job.link.absoluteString] = nil
             update(job.id) { if $0.state == .waiting { $0.state = .failed; $0.detail = "Stopped" } }
@@ -116,13 +117,20 @@ final class AppModel: ObservableObject {
         for job in jobs where platforms.contains(job.platform) && job.state == .failed && job.detail != "Stopped" { retry(job) }
     }
 
-    private func runQueue() async {
-        guard !running else { return }
-        running = true
-        while let i = jobs.lastIndex(where: { $0.state == .waiting }) {
-            await process(jobs[i].id)
+    private func startNext() {
+        guard active == nil, let id = jobs.last(where: { $0.state == .waiting })?.id else { return }
+        active = id
+        Task {
+            await process(id)
+            pass(from: id)
         }
-        running = false
+    }
+
+    /// This link is done, or waits for an answer: the next one can start.
+    private func pass(from id: UUID) {
+        guard active == id else { return }
+        active = nil
+        startNext()
     }
 
     private func update(_ id: UUID, _ change: (inout Job) -> Void) {
@@ -130,7 +138,7 @@ final class AppModel: ObservableObject {
     }
 
     private func process(_ id: UUID) async {
-        guard let job = jobs.first(where: { $0.id == id }) else { return }
+        guard let job = jobs.first(where: { $0.id == id }), job.state == .waiting else { return }
         let background = BackgroundTime()
         defer { background.end() }
         defer { unfinished[job.link.absoluteString] = nil }
@@ -140,6 +148,7 @@ final class AppModel: ObservableObject {
         let ask: Pipeline.Choose = { [weak self] previews in
             let choice = Choice(previews)
             self?.update(id) { $0.choice = choice }
+            self?.pass(from: id)
             KeepAwake.end()   // nobody may be looking
             defer {
                 KeepAwake.begin()
@@ -152,8 +161,8 @@ final class AppModel: ObservableObject {
                 self?.update(id) { $0.detail = text; $0.progress = progress }
             }
         }
-        current = (id, work)
-        defer { current = nil }
+        works[id] = work
+        defer { works[id] = nil }
         do {
             let result = try await work.value
             if let post = result.post { SavedPosts.add([post]) }
