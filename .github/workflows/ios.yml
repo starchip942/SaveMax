@@ -16,6 +16,9 @@ on:
       only:
         description: One test to run, such as test4SettingsAndSignIn (empty for all)
         required: false
+      mac:
+        description: Another kind of Mac, when these are all taken (macos-26, macos-14)
+        required: false
 
 permissions:
   contents: read
@@ -23,7 +26,7 @@ permissions:
 jobs:
   build:
     if: inputs.only == '' || inputs.only == null
-    runs-on: macos-15
+    runs-on: ${{ inputs.mac || 'macos-15' }}
     timeout-minutes: 30
     defaults:
       run:
@@ -71,7 +74,7 @@ jobs:
   # Uses the app in a simulator: saves public posts, then looks at what's in Photos.
   test:
     if: github.event_name == 'workflow_dispatch'
-    runs-on: macos-15
+    runs-on: ${{ inputs.mac || 'macos-15' }}
     timeout-minutes: 60
     defaults:
       run:
