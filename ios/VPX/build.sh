@@ -11,9 +11,12 @@ echo "$sum  src.tgz" | shasum -a 256 -c -
 mkdir src && tar xzf src.tgz -C src --strip-components=1
 
 one() {   # name, sdk, clang target
-  local flags="-target $3 -isysroot $(xcrun --sdk "$2" --show-sdk-path)"
-  mkdir "$1" && (cd "$1" && CC="$(xcrun --sdk "$2" -f clang)" CXX="$(xcrun --sdk "$2" -f clang++)" \
-    ../src/configure --target=arm64-darwin23-gcc --extra-cflags="$flags" --extra-cxxflags="$flags" \
+  # libvpx only knows Macs with these chips, so it's pointed at the other SDK and given a compiler for it.
+  cp -R src "src-$1"
+  sed -i '' "s/show_darwin_sdk_path macosx/show_darwin_sdk_path $2/" "src-$1/build/make/configure.sh"
+  local clang="$(xcrun --sdk "$2" -f clang)"
+  mkdir "$1" && (cd "$1" && CC="$clang -target $3" CXX="$clang++ -target $3" LD="$clang -target $3" \
+    "../src-$1/configure" --target=arm64-darwin23-gcc \
       --disable-vp8 --disable-vp9-encoder --enable-vp9-decoder --disable-examples --disable-tools --disable-docs \
       --disable-unit-tests --disable-webm-io --disable-libyuv --disable-shared --enable-static --enable-pic \
       --disable-runtime-cpu-detect --disable-neon-dotprod --disable-neon-i8mm --disable-sve --disable-sve2 --prefix="$PWD/out" \
