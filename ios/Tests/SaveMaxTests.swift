@@ -82,6 +82,7 @@ final class SaveMaxTests: XCTestCase {
         XCTAssertTrue(text("Video saved to Photos").waitForExistence(timeout: 120), "the next link waited for the picker")
         shot("next-link")
         XCTAssertTrue(app.buttons["Picture 1"].firstMatch.exists, "the picker is gone")
+        app.swipeUp()   // below the pictures
         app.buttons["Stop"].firstMatch.tap()
         XCTAssertTrue(text("Stopped").waitForExistence(timeout: 5), "didn't stop")
     }
