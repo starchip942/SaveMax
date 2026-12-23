@@ -14,7 +14,7 @@ on:
   workflow_dispatch:
     inputs:
       only:
-        description: One test to run, such as test4SettingsAndSignIn (empty for all)
+        description: Tests to run, such as test1TikTokVideo test2XVideo (empty for all)
         required: false
       mac:
         description: Another kind of Mac, when these are all taken (macos-26, macos-14)
@@ -100,10 +100,14 @@ jobs:
         env:
           ONLY: ${{ inputs.only }}
         run: |
+          for t in $ONLY; do some+=("-only-testing:SaveMaxTests/SaveMaxTests/$t"); done
           xcodebuild test -project SaveMax.xcodeproj -scheme SaveMaxTests -destination "id=$SIM" -derivedDataPath dd \
-            ${ONLY:+"-only-testing:SaveMaxTests/SaveMaxTests/$ONLY"} -resultBundlePath result.xcresult CODE_SIGNING_ALLOWED=NO > test.log 2>&1 || failed=1
+            "${some[@]}" -resultBundlePath result.xcresult CODE_SIGNING_ALLOWED=NO > test.log 2>&1 || failed=1
           grep -E "error:|SCREEN |Test Case .*(passed|failed)|TEST (SUCCEEDED|FAILED)" test.log || tail -50 test.log
           exit ${failed:-0}
+      - name: The app's own notes
+        if: always()
+        run: cat "$(xcrun simctl get_app_container "$SIM" com.metesahin.savemax.C295W4CBW6 data)/Documents/debug.txt" || true
       - name: What's in Photos now
         if: always()
         run: bash Tests/check_photos.sh "$SIM"

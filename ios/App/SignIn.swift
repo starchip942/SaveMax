@@ -71,6 +71,16 @@ private struct SignInPage: UIViewRepresentable {
         let view = WKWebView(frame: .zero, configuration: WKWebViewConfiguration())
         view.customUserAgent = WebLogin.userAgent
         view.uiDelegate = context.coordinator
+        #if DEBUG
+        view.configuration.userContentController.addUserScript(WKUserScript(source: "window.__e=[];window.addEventListener('error',e=>__e.push((e.message||'load')+' '+((e.target&&(e.target.src||e.target.href))||e.filename||'')),true);window.addEventListener('unhandledrejection',e=>__e.push('rejected '+e.reason));document.addEventListener('securitypolicyviolation',e=>__e.push('csp '+e.blockedURI+' '+e.violatedDirective));", injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        Task {
+            for _ in 0..<5 {
+                try? await Task.sleep(nanoseconds: 8_000_000_000)
+                let s = try? await view.evaluateJavaScript("JSON.stringify({u:location.href,r:document.readyState,t:document.title,text:document.body.innerText.slice(0,300),n:document.querySelectorAll('*').length,inputs:document.querySelectorAll('input').length,scripts:document.scripts.length,e:__e.slice(0,12),h:document.body.scrollHeight,w:innerWidth+'x'+innerHeight,body:document.body.innerHTML.replace(/<script[\\s\\S]*?<\\/script>/g,'').slice(0,700)})")
+                debugNote("page \(login.platform.rawValue) \(String(describing: s)) loading \(view.isLoading) \(view.estimatedProgress) frame \(view.frame)")
+            }
+        }
+        #endif
         let jar = view.configuration.websiteDataStore.httpCookieStore
         Task {
             await login.dropOldSession(jar)

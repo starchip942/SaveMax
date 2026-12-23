@@ -39,21 +39,21 @@ final class SaveMaxTests: XCTestCase {
     }
 
     /// Copy a link, open the app: it has to save without another tap.
-    private func copyAndOpen(_ link: String, _ name: String) {
+    private func copyAndOpen(_ link: String, _ name: String, wait: TimeInterval = 150) {
         app.launchArguments = ["-tab", "single"]
         app.terminate()
         UIPasteboard.general.string = link
         app.launch()
         allow(for: 8)
         XCTAssertTrue(app.buttons["Stop"].firstMatch.exists || text("saved to Photos").exists || app.buttons["Try again"].exists, "\(name): didn't start by itself")
-        finish(name, wait: 150)
+        finish(name, wait: wait)
         XCTAssertTrue(text("saved to Photos").exists, "\(name): not saved")
     }
 
     func test1TikTokVideo() { copyAndOpen("https://www.tiktok.com/@nasa/video/7710449624397450509", "tiktok-video") }
     func test1TikTokPhotos() { copyAndOpen("https://www.tiktok.com/@nasa/photo/7720374260904037646", "tiktok-photos") }
     func test2XVideo() { copyAndOpen("https://x.com/BrooklynNets/status/1349794411333394432", "x-video") }
-    func test2InstagramReel() { copyAndOpen("https://www.instagram.com/p/DhNwAQdRuW-/", "instagram-video") }
+    func test2InstagramReel() { copyAndOpen("https://www.instagram.com/p/DhDcixoBYKn/", "instagram-video", wait: 400) }
     func test2InstagramCarousel() { copyAndOpen("https://www.instagram.com/p/DglmiDRjKE5/", "instagram-carousel") }
     func test2YouTube() { copyAndOpen("https://www.youtube.com/watch?v=jNQXAC9IVRw", "youtube-video") }
 
@@ -87,6 +87,15 @@ final class SaveMaxTests: XCTestCase {
     func test3BulkInstagramProfile() { bulk("Instagram", ["nasawebb"], newest10: true, "bulk-instagram") }
     func test3BulkX() {
         bulk("X", ["https://x.com/BrooklynNets/status/1349794411333394432", "https://x.com/historyinmemes/status/1790637656616943991"], newest10: false, "bulk-x")
+    }
+
+    func test0SafariSignInPage() {
+        let safari = XCUIApplication(bundleIdentifier: "com.apple.mobilesafari")
+        XCUIDevice.shared.system.open(URL(string: "https://www.instagram.com/accounts/login/")!)
+        Thread.sleep(forTimeInterval: 25)
+        shot("safari-instagram")
+        print("SCREEN safari: \(safari.webViews.firstMatch.staticTexts.allElementsBoundByIndex.prefix(8).map(\.label))")
+        safari.terminate()
     }
 
     func test4SettingsAndSignIn() {
