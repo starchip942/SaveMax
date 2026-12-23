@@ -13,13 +13,24 @@ enum Twitter {
         return sources.map { name, source in
             Method(name: name) {
                 let items: [MediaItem]
-                do { items = try await source(id, quality) } catch {
+                do { items = try await source(id, quality) } catch let error where !(error is NotShown) {
                     try Task.checkCancellation()
                     try await Task.sleep(nanoseconds: 700_000_000)   // these often work the second time
                     items = try await source(id, quality)
                 }
                 return Extraction(items: items)
             }
+        }
+    }
+
+    /// A clear no, so asking again is pointless.
+    private struct NotShown: LocalizedError { var errorDescription: String? { "X doesn't show this post to visitors" } }
+
+    /// Every part has to be readable, otherwise the next method gets a try.
+    private static func complete(_ media: [[String: Any]], _ read: ([String: Any]) -> MediaItem?) throws -> [MediaItem] {
+        try media.map { m in
+            guard let item = read(m) else { throw AppError("part of the post couldn't be read") }
+            return item
         }
     }
 
@@ -55,21 +66,21 @@ enum Twitter {
         let address = "https://api.x.com/graphql/2ICDjqPd81tulZcYrtpTuQ/TweetResultByRestId?" + String(decoding: query, as: UTF8.self)
         let o = try await Net.json(Net.request(URL(string: address)!, headers: headers))
         guard let found = ((o["data"] as? [String: Any])?["tweetResult"] as? [String: Any])?["result"] as? [String: Any] else {
-            throw AppError("X doesn't show this post to visitors")
+            throw NotShown()
         }
         let tweet = (found["tweet"] as? [String: Any]) ?? found   // posts with limited replies are wrapped once more
-        guard tweet["legacy"] is [String: Any] else { throw AppError("X doesn't show this post to visitors") }
-        let items = xMedia(tweet, quality)
+        guard tweet["legacy"] is [String: Any] else { throw NotShown() }
+        let items = try xMedia(tweet, quality)
         if items.isEmpty, let quote = (tweet["quoted_status_result"] as? [String: Any])?["result"] as? [String: Any] {
-            return xMedia((quote["tweet"] as? [String: Any]) ?? quote, quality)
+            return try xMedia((quote["tweet"] as? [String: Any]) ?? quote, quality)
         }
         return items
     }
 
-    private static func xMedia(_ tweet: [String: Any], _ quality: Quality) -> [MediaItem] {
+    private static func xMedia(_ tweet: [String: Any], _ quality: Quality) throws -> [MediaItem] {
         let legacy = tweet["legacy"] as? [String: Any]
         let all = ((legacy?["extended_entities"] as? [String: Any])?["media"] as? [[String: Any]]) ?? []
-        return all.compactMap { m in
+        return try complete(all) { m in
             if (m["type"] as? String) == "photo" { return (m["media_url_https"] as? String).flatMap(photo) }
             return video(ranked((m["video_info"] as? [String: Any])?["variants"], quality))
         }
@@ -88,20 +99,21 @@ enum Twitter {
         guard let tweet = o["tweet"] as? [String: Any] else {
             throw AppError((o["message"] as? String) ?? "no post in the answer")
         }
-        let items = fxMedia(tweet, quality)
-        if items.isEmpty, let quote = tweet["quote"] as? [String: Any] { return fxMedia(quote, quality) }
+        let items = try fxMedia(tweet, quality)
+        if items.isEmpty, let quote = tweet["quote"] as? [String: Any] { return try fxMedia(quote, quality) }
         return items
     }
 
-    private static func fxMedia(_ tweet: [String: Any], _ quality: Quality) -> [MediaItem] {
+    private static func fxMedia(_ tweet: [String: Any], _ quality: Quality) throws -> [MediaItem] {
         let all = ((tweet["media"] as? [String: Any])?["all"] as? [[String: Any]]) ?? []
-        return all.compactMap { m in
+        return try complete(all) { m in
             guard let s = m["url"] as? String else { return nil }
             switch m["type"] as? String {
             case "photo":
                 return photo(s)
             case "video", "gif":
-                return video(ranked(m["variants"], quality) + [s])
+                let best = ranked(m["variants"], quality)
+                return video(best.isEmpty ? [s] : best)
             default:
                 return nil
             }
@@ -112,14 +124,14 @@ enum Twitter {
 
     private static func fromVx(_ id: String, _ quality: Quality) async throws -> [MediaItem] {
         let o = try await answer("https://api.vxtwitter.com/i/status/\(id)")
-        let items = vxMedia(o)
-        if items.isEmpty, let quote = o["qrt"] as? [String: Any] { return vxMedia(quote) }
+        let items = try vxMedia(o)
+        if items.isEmpty, let quote = o["qrt"] as? [String: Any] { return try vxMedia(quote) }
         return items
     }
 
-    private static func vxMedia(_ tweet: [String: Any]) -> [MediaItem] {
+    private static func vxMedia(_ tweet: [String: Any]) throws -> [MediaItem] {
         let all = (tweet["media_extended"] as? [[String: Any]]) ?? []
-        return all.compactMap { m in
+        return try complete(all) { m in
             guard let s = m["url"] as? String else { return nil }
             switch m["type"] as? String {
             case "image": return photo(s)
@@ -144,7 +156,7 @@ enum Twitter {
 
     /// The original-size photo first, then the address as given.
     private static func photo(_ s: String) -> MediaItem? {
-        guard let plain = URL(string: s) else { return nil }
+        guard let plain = webURL(s) else { return nil }
         var urls: [URL] = []
         if var c = URLComponents(string: s) {
             c.queryItems = (c.queryItems ?? []).filter { $0.name != "name" } + [URLQueryItem(name: "name", value: "orig")]
@@ -156,7 +168,7 @@ enum Twitter {
 
     private static func video(_ addresses: [String]) -> MediaItem? {
         var urls: [URL] = []
-        for u in addresses.compactMap({ URL(string: $0) }) where !urls.contains(u) { urls.append(u) }
+        for u in addresses.compactMap(webURL) where !urls.contains(u) { urls.append(u) }
         return urls.isEmpty ? nil : .video(RemoteFile(urls: urls))
     }
 }

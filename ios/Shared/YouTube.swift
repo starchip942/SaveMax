@@ -50,17 +50,24 @@ enum YouTube {
         guard let id = videoID(link) else { throw AppError("Couldn't find the video in that YouTube link") }
         return clients.map { client in
             Method(name: label(client)) {
-                let player = try await fetchPlayer(id, client, try? await visitorID())
-                let playability = player["playabilityStatus"] as? [String: Any]
-                guard (playability?["status"] as? String) == "OK" else {
-                    throw AppError((playability?["reason"] as? String) ?? "YouTube won't play this video here")
-                }
-                guard let pick = choose(player["streamingData"] as? [String: Any] ?? [:], client, quality) else {
-                    throw AppError("no usable download")
-                }
+                guard let pick = choose(try await streams(id, client), client, quality) else { throw AppError("no usable download") }
                 return pick
             }
+        } + [Method(name: "YouTube (old single file, low quality)") {
+            for client in clients {
+                if let s = try? await streams(id, client), let pick = single(s, client) { return pick }
+            }
+            throw AppError("no usable download")
+        }]
+    }
+
+    private static func streams(_ id: String, _ client: Client) async throws -> [String: Any] {
+        let player = try await fetchPlayer(id, client, try? await visitorID())
+        let playability = player["playabilityStatus"] as? [String: Any]
+        guard (playability?["status"] as? String) == "OK" else {
+            throw AppError((playability?["reason"] as? String) ?? "YouTube won't play this video here")
         }
+        return player["streamingData"] as? [String: Any] ?? [:]
     }
 
     /// A fresh anonymous visitor number. Without one the players that offer 4K answer
@@ -94,26 +101,18 @@ enum YouTube {
         let av1 = VTIsHardwareDecodeSupported(kCMVideoCodecType_AV1)
         let formats = ((streaming["adaptiveFormats"] as? [[String: Any]]) ?? []).filter { $0["url"] is String }
         func mime(_ f: [String: Any]) -> String { (f["mimeType"] as? String) ?? "" }
-        func int(_ f: [String: Any], _ k: String) -> Int { intValue(f[k]) }
         /// "2160p60 HDR" → 2160. Wide films have fewer real lines, so YouTube's own label comes first.
         func lines(_ f: [String: Any]) -> Int {
             let label = ((f["qualityLabel"] as? String) ?? "").prefix { $0.isNumber }
             return Int(label) ?? min(int(f, "width"), int(f, "height"))
         }
-        let headers = ["User-Agent": client.userAgent]
-        func file(_ f: [String: Any]) -> RemoteFile? {
-            guard let s = f["url"] as? String, let u = URL(string: s) else { return nil }
-            let size = Int64(int(f, "contentLength"))
-            return RemoteFile(urls: [u], headers: headers, size: size > 0 ? size : nil, chunked: size > 0)
-        }
-
         let videos = formats.filter {
             let m = mime($0)
             return m.hasPrefix("video/mp4") && (m.contains("avc1") || (av1 && m.contains("av01")))
         }
         let best = quality.allowed(videos, lines: lines).max { a, b in
-            let ka = (int(a, "width") * int(a, "height"), int(a, "fps"), mime(a).contains("av01") ? 1 : 0, int(a, "bitrate"))
-            let kb = (int(b, "width") * int(b, "height"), int(b, "fps"), mime(b).contains("av01") ? 1 : 0, int(b, "bitrate"))
+            let ka = (int(a, "width") &* int(a, "height"), int(a, "fps"), mime(a).contains("av01") ? 1 : 0, int(a, "bitrate"))
+            let kb = (int(b, "width") &* int(b, "height"), int(b, "fps"), mime(b).contains("av01") ? 1 : 0, int(b, "bitrate"))
             return ka < kb
         }
 
@@ -125,12 +124,22 @@ enum YouTube {
         if !originals.isEmpty { audios = originals } else if !defaults.isEmpty { audios = defaults }
         let audio = audios.max { int($0, "bitrate") < int($1, "bitrate") }
 
-        // old-style single file (lower quality), if there's nothing else
-        let single = ((streaming["formats"] as? [[String: Any]]) ?? []).filter { $0["url"] is String }
-            .max { int($0, "bitrate") < int($1, "bitrate") }.flatMap(file)
-        if let v = best, let a = audio, let vf = file(v), let af = file(a) {
-            return Extraction(items: [.split(video: vf, audio: af, backup: nil)])
-        }
-        return single.map { Extraction(items: [.video($0)]) }
+        guard let v = best, let a = audio, let vf = file(v, client), let af = file(a, client) else { return nil }
+        return Extraction(items: [.split(video: vf, audio: af)])
+    }
+
+    /// The old kind of file with picture and sound together, usually 360p.
+    private static func single(_ streaming: [String: Any], _ client: Client) -> Extraction? {
+        ((streaming["formats"] as? [[String: Any]]) ?? []).filter { $0["url"] is String }
+            .max { int($0, "bitrate") < int($1, "bitrate") }
+            .flatMap { file($0, client) }.map { Extraction(items: [.video($0)]) }
+    }
+
+    private static func int(_ f: [String: Any], _ k: String) -> Int { intValue(f[k]) }
+
+    private static func file(_ f: [String: Any], _ client: Client) -> RemoteFile? {
+        guard let u = (f["url"] as? String).flatMap(webURL) else { return nil }
+        let size = Int64(int(f, "contentLength"))
+        return RemoteFile(urls: [u], headers: ["User-Agent": client.userAgent], size: size > 0 ? size : nil, chunked: size > 0)
     }
 }

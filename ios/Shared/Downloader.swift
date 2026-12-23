@@ -10,13 +10,17 @@ enum Downloader {
                 if f.chunked, let size = f.size {
                     try await chunked(url, f.headers, size, dest, progress)
                 } else {
-                    let tmp = try await FileDownload(progress).run(Net.request(url, headers: f.headers))
+                    let request = Net.request(url, headers: f.headers)
+                    let tmp: URL
+                    do { tmp = try await FileDownload(progress).run(request) } catch let e as URLError where e.code == .networkConnectionLost {
+                        // Happens after the app was in the background; the address itself is still good.
+                        tmp = try await FileDownload(progress).run(request)
+                    }
                     try FileManager.default.moveItem(at: tmp, to: dest)
                 }
                 return
-            } catch is CancellationError {
-                throw CancellationError()
             } catch {
+                try Task.checkCancellation()
                 lastError = error
             }
         }
@@ -49,7 +53,7 @@ enum Downloader {
                     break
                 } catch {
                     attempt += 1
-                    if attempt >= 3 || error is CancellationError { throw error }
+                    if attempt >= 3 || Task.isCancelled { throw error }
                     try await Task.sleep(nanoseconds: 1_000_000_000)
                 }
             }
@@ -62,23 +66,29 @@ final class FileDownload: NSObject, URLSessionDownloadDelegate {
     private let onProgress: (Int64, Int64) -> Void
     private var continuation: CheckedContinuation<URL, Error>?
     private var result: Result<URL, Error>?
+    private var finished: Result<URL, Error>?
+    private let lock = NSLock()
 
     init(_ onProgress: @escaping (Int64, Int64) -> Void) { self.onProgress = onProgress }
 
     func run(_ request: URLRequest) async throws -> URL {
         let config = URLSessionConfiguration.default
-        config.timeoutIntervalForRequest = 60
+        config.timeoutIntervalForRequest = 30
         config.httpShouldSetCookies = false   // so a Cookie header we set ourselves is sent as is
         config.httpCookieStorage = nil
         let session = URLSession(configuration: config, delegate: self, delegateQueue: nil)
         defer { session.finishTasksAndInvalidate() }
+        let task = session.downloadTask(with: request)
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (c: CheckedContinuation<URL, Error>) in
-                self.continuation = c
-                session.downloadTask(with: request).resume()
+                lock.lock()
+                let early = finished   // cancelled before it began
+                if early == nil { continuation = c }
+                lock.unlock()
+                if let early { c.resume(with: early) } else { task.resume() }
             }
         } onCancel: {
-            session.invalidateAndCancel()
+            task.cancel()
         }
     }
 
@@ -108,7 +118,11 @@ final class FileDownload: NSObject, URLSessionDownloadDelegate {
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         let r: Result<URL, Error>
         if let error { r = .failure(error) } else { r = result ?? .failure(AppError("Download failed")) }
-        continuation?.resume(with: r)
+        lock.lock()
+        let waiting = continuation
         continuation = nil
+        finished = r
+        lock.unlock()
+        waiting?.resume(with: r)
     }
 }

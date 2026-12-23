@@ -35,8 +35,7 @@ struct RemoteFile {
 
 enum MediaItem {
     case video(RemoteFile)                          // one file with sound
-    /// Picture and sound come separately and are joined after. `backup` is a single file with both.
-    case split(video: RemoteFile, audio: RemoteFile, backup: RemoteFile?)
+    case split(video: RemoteFile, audio: RemoteFile) // picture and sound come separately, joined after
     case photo(RemoteFile)
 }
 
@@ -46,7 +45,7 @@ struct Extraction { var items: [MediaItem] }
 /// through its download, the next one is tried. `name` is what the app shows after saving.
 struct Method {
     let name: String
-    let find: () async throws -> Extraction
+    let find: @Sendable () async throws -> Extraction
 }
 
 /// The quality picked on the main screen. It's remembered, so pasting still saves right away.
@@ -138,6 +137,13 @@ func capture(_ pattern: String, _ text: String) -> String? {
     return String(text[r])
 }
 
+final class NoRedirect: NSObject, URLSessionTaskDelegate {
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        completionHandler(nil)
+    }
+}
+
 enum Net {
     static let desktopUA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36"
 
@@ -158,7 +164,9 @@ enum Net {
     }
 
     static func data(_ r: URLRequest) async throws -> Data {
-        let (data, response) = try await session.data(for: r)
+        // Never carry sign-in cookies along to wherever a redirect points.
+        let keepHere = r.value(forHTTPHeaderField: "Cookie") != nil
+        let (data, response) = try await session.data(for: r, delegate: keepHere ? NoRedirect() : nil)
         if let h = response as? HTTPURLResponse, !(200..<300).contains(h.statusCode) {
             throw AppError("\(r.url?.host ?? "The server") said \(h.statusCode)")
         }
@@ -203,9 +211,16 @@ enum Net {
 /// JSON numbers sometimes arrive as text.
 func intValue(_ v: Any?) -> Int {
     if let i = v as? Int { return i }
-    if let d = v as? Double { return Int(d) }
+    if let d = v as? Double { return Int(exactly: d.rounded()) ?? 0 }
     if let s = v as? String { return Int(s) ?? 0 }
     return 0
+}
+
+/// A file address from a server's answer. Only https, so nothing can point the app at a local file.
+func webURL(_ s: String) -> URL? {
+    guard var c = URLComponents(string: s), c.host != nil else { return nil }
+    if c.scheme == "http" { c.scheme = "https" }
+    return c.scheme == "https" ? c.url : nil
 }
 
 /// First dictionary stored under `key`, however deep it is.

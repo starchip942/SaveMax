@@ -20,8 +20,10 @@ enum Instagram {
         let cookies = await InstagramLogin.cookies()
         let visitor = Method(name: "Instagram (without signing in)") { try await asVisitor(id, code, quality) }
         let page = Method(name: "Instagram post page") { try await fromPage(code, quality) }
-        guard cookies["sessionid"] != nil else { return [visitor, page] }
-        return [Method(name: "Instagram (your account)") { try await fromAPI(id, cookies, quality) }, visitor, page]
+        // Instagram's ready-made file has a lower bitrate; only for when joining picture and sound fails
+        let ready = Method(name: "Instagram (ready-made file)") { try await asVisitor(id, code, quality, ready: true) }
+        guard cookies["sessionid"] != nil else { return [visitor, page, ready] }
+        return [Method(name: "Instagram (your account)") { try await fromAPI(id, cookies, quality) }, visitor, page, ready]
     }
 
     /// Shortcode → numeric media ID (Instagram's own base64 alphabet).
@@ -51,41 +53,46 @@ enum Instagram {
     }
 
     /// Signed in or not, Instagram describes a post the same way.
-    private static func extraction(_ media: [String: Any], _ quality: Quality) throws -> Extraction {
+    private static func extraction(_ media: [String: Any], _ quality: Quality, ready: Bool = false) throws -> Extraction {
         let carousel = (media["carousel_media"] as? [[String: Any]]) ?? []
-        let items = (carousel.isEmpty ? [media] : carousel).compactMap { item($0, quality) }
-        guard !items.isEmpty else { throw AppError("This post has no video or photo") }
+        let items = try (carousel.isEmpty ? [media] : carousel).map { part -> MediaItem in
+            guard let found = item(part, quality, ready) else { throw AppError("part of the post couldn't be read") }
+            return found
+        }
         return Extraction(items: items)
     }
 
-    private static func item(_ m: [String: Any], _ quality: Quality) -> MediaItem? {
-        let versions = (m["video_versions"] as? [[String: Any]]) ?? []
+    private static func item(_ m: [String: Any], _ quality: Quality, _ ready: Bool) -> MediaItem? {
+        func lines(_ v: [String: Any]) -> Int { min(intValue(v["width"]), intValue(v["height"])) }
+        let versions = quality.allowed((m["video_versions"] as? [[String: Any]]) ?? [], lines: lines)
         let single = remote(versions)
-        if let manifest = m["video_dash_manifest"] as? String, let dash = DASH.best(manifest, quality) {
-            let video = RemoteFile(urls: [dash.video], headers: headersCDN)
-            if let audio = dash.audio {
-                return .split(video: video, audio: RemoteFile(urls: [audio], headers: headersCDN), backup: single)
-            }
-            // no sound in the list: fine for silent posts, otherwise the single file has it
-            if let single, (m["has_audio"] as? Bool) != false { return .video(single) }
-            return .video(RemoteFile(urls: [dash.video] + (single?.urls ?? []), headers: headersCDN))
+        let manifest = m["video_dash_manifest"] as? String
+        guard single != nil || manifest != nil || intValue(m["media_type"]) == 2 else {
+            return remote(((m["image_versions2"] as? [String: Any])?["candidates"] as? [[String: Any]]) ?? []).map { .photo($0) }
         }
-        if let single { return .video(single) }
-        return remote(((m["image_versions2"] as? [String: Any])?["candidates"] as? [[String: Any]]) ?? []).map { .photo($0) }
+
+        // From here it's a video, so its cover picture is never an answer.
+        guard !ready, let manifest, let dash = DASH.best(manifest, quality),
+              dash.lines >= versions.map(lines).max() ?? 0 else { return single.map { .video($0) } }
+        let video = RemoteFile(urls: [dash.video], headers: headersCDN)
+        if let audio = dash.audio { return .split(video: video, audio: RemoteFile(urls: [audio], headers: headersCDN)) }
+        // no sound in the list: fine for silent posts, otherwise the single file has it
+        if let single, (m["has_audio"] as? Bool) != false { return .video(single) }
+        return .video(video)
     }
 
     /// Largest first. Without sizes Instagram's own order stays, which is also best first.
     private static func remote(_ list: [[String: Any]]) -> RemoteFile? {
         let urls = list.enumerated().sorted { (pixels($0.element), -$0.offset) > (pixels($1.element), -$1.offset) }
-            .compactMap { ($0.element["url"] as? String).flatMap(URL.init(string:)) }
+            .compactMap { ($0.element["url"] as? String).flatMap(webURL) }
         return urls.isEmpty ? nil : RemoteFile(urls: urls, headers: headersCDN)
     }
 
-    private static func pixels(_ d: [String: Any]) -> Int { intValue(d["width"]) * intValue(d["height"]) }
+    private static func pixels(_ d: [String: Any]) -> Int { intValue(d["width"]) &* intValue(d["height"]) }
 
     // MARK: not signed in: what the website asks for when a visitor opens a post
 
-    private static func asVisitor(_ id: String, _ code: String, _ quality: Quality) async throws -> Extraction {
+    private static func asVisitor(_ id: String, _ code: String, _ quality: Quality, ready: Bool = false) async throws -> Extraction {
         let name = "PolarisLoggedOutDesktopWWWPostRootContentQuery"
         let lsd = "AVqbxe3J_YA"   // any value works, as long as the form and the header match
         let o = try await Net.json(Net.postForm("https://www.instagram.com/api/graphql", [
@@ -98,7 +105,7 @@ enum Instagram {
             // without these Instagram answers with its start page
             "Sec-Fetch-Site": "same-origin", "Sec-Fetch-Mode": "cors", "Sec-Fetch-Dest": "empty",
         ]))
-        return try visitorPost(o, quality)
+        return try visitorPost(o, quality, ready: ready)
     }
 
     /// The same data, when Instagram puts it in the page itself.
@@ -117,11 +124,11 @@ enum Instagram {
         throw AppError("the post isn't in the page")
     }
 
-    private static func visitorPost(_ json: Any, _ quality: Quality) throws -> Extraction {
+    private static func visitorPost(_ json: Any, _ quality: Quality, ready: Bool = false) throws -> Extraction {
         guard let media = findObject("xig_polaris_media", in: json)?["if_not_gated_logged_out"] as? [String: Any] else {
             throw AppError("Instagram doesn't show this post to visitors")
         }
-        return try extraction(media, quality)
+        return try extraction(media, quality, ready: ready)
     }
 }
 
@@ -134,7 +141,7 @@ final class DASH: NSObject, XMLParserDelegate {
     private var text = ""
     private var inBaseURL = false
 
-    static func best(_ xml: String, _ quality: Quality) -> (video: URL, audio: URL?)? {
+    static func best(_ xml: String, _ quality: Quality) -> (video: URL, audio: URL?, lines: Int)? {
         guard let data = xml.data(using: .utf8) else { return nil }
         let d = DASH()
         let parser = XMLParser(data: data)
@@ -145,8 +152,8 @@ final class DASH: NSObject, XMLParserDelegate {
         let video = quality.allowed(playable) { $0.lines }
             .max { ($0.pixels, $0.bandwidth) < ($1.pixels, $1.bandwidth) }
         let audio = d.reps.filter { $0.kind.contains("audio") }.max { $0.bandwidth < $1.bandwidth }
-        guard let v = video, let vu = URL(string: v.url) else { return nil }
-        return (vu, audio.flatMap { URL(string: $0.url) })
+        guard let v = video, let vu = webURL(v.url) else { return nil }
+        return (vu, audio.flatMap { webURL($0.url) }, v.lines)
     }
 
     func parser(_ parser: XMLParser, didStartElement name: String, namespaceURI: String?, qualifiedName: String?, attributes a: [String: String] = [:]) {
@@ -157,7 +164,7 @@ final class DASH: NSObject, XMLParserDelegate {
         case "Representation":
             let w = Int(a["width"] ?? "") ?? 0, h = Int(a["height"] ?? "") ?? 0
             current = Rep(kind: a["mimeType"] ?? setKind, codecs: a["codecs"] ?? setCodecs,
-                          bandwidth: Int(a["bandwidth"] ?? "") ?? 0, pixels: w * h, lines: min(w, h))
+                          bandwidth: Int(a["bandwidth"] ?? "") ?? 0, pixels: w &* h, lines: min(w, h))
         case "BaseURL":
             inBaseURL = true
             text = ""
@@ -199,7 +206,7 @@ enum InstagramLogin {
     @MainActor static func saveFromWebView() async {
         let all = await WKWebsiteDataStore.default().httpCookieStore.allCookies()
         var out: [String: String] = [:]
-        for c in all where c.domain.contains("instagram.com") { out[c.name] = c.value }
+        for c in all where c.domain == "instagram.com" || c.domain.hasSuffix(".instagram.com") { out[c.name] = c.value }
         if out["sessionid"] != nil { store(out) }
     }
 

@@ -11,18 +11,21 @@ enum TikTok {
 
     static func methods(_ link: URL, _ quality: Quality) async -> [Method] {
         let full = await resolve(link)
+        let verdict = Verdict()
         let tikwm = Method(name: "TikWM") { try await tikwmStandard(full, quality) }
         let site = Method(name: "TikTok website") { try await website(full, quality) }
         let own = Method(name: "SaveMax helper") { try await viaHelper(full) }
         if full.path.contains("/photo/") { return [site, tikwm, own] }
 
         return [
-            Method(name: "TikWM original upload") { try await original(tikwmOriginal(full), quality) },
-            Method(name: "TikVid original upload") { try await original(tikvid(full), quality) },
+            Method(name: "TikWM original upload") { try await original(quality, verdict) { try await tikwmOriginal(full) } },
+            Method(name: "TikVid original upload") { try await original(quality, verdict) { try await tikvid(full) } },
             Method(name: "MusicallyDown original upload") {
-                let r = try await MusicallyDown.hdVideo(full)
-                guard r.hd else { throw AppError("HD wasn't offered") }
-                return try await original(r.urls, quality)
+                try await original(quality, verdict) {
+                    let r = try await MusicallyDown.hdVideo(full)
+                    guard r.hd else { throw AppError("HD wasn't offered") }
+                    return r.urls
+                }
             },
         ] + (quality == .best ? [tikwm, site] : [site, tikwm]) + [own]
     }
@@ -37,21 +40,34 @@ enum TikTok {
 
     // MARK: the original upload
 
-    private static func original(_ urls: [URL], _ quality: Quality) async throws -> Extraction {
+    /// The three "original" methods give the same file, so one look at its size is enough for all.
+    private actor Verdict {
+        private(set) var tooBig = false
+        func setTooBig() { tooBig = true }
+    }
+
+    private static func original(_ quality: Quality, _ verdict: Verdict, _ find: () async throws -> [URL]) async throws -> Extraction {
+        let tooBig = AppError("the original is above \(quality.rawValue)p")
+        if await verdict.tooBig { throw tooBig }
+        let urls = try await find()
         guard let first = urls.first else { throw AppError("no original file") }
-        guard await fits(first, quality) else { throw AppError("the original is above \(quality.rawValue)p") }
+        if let cap = quality.cap {
+            guard let lines = await lines(first) else { throw AppError("couldn't check the size of the original") }
+            if lines > cap {
+                await verdict.setTooBig()
+                throw tooBig
+            }
+        }
         return Extraction(items: [.video(RemoteFile(urls: urls, headers: headers))])
     }
 
-    /// Looks at the size of a video online without downloading it.
-    private static func fits(_ url: URL, _ quality: Quality) async -> Bool {
-        guard let cap = quality.cap else { return true }
-        let lines = try? await withTimeout(15) { () -> Int in
-            guard let track = try await AVURLAsset(url: url).loadTracks(withMediaType: .video).first else { return Int.max }
+    /// Short side of a video online, without downloading it. nil if that didn't work.
+    private static func lines(_ url: URL) async -> Int? {
+        try? await withTimeout(15) {
+            guard let track = try await AVURLAsset(url: url).loadTracks(withMediaType: .video).first else { throw AppError("no video") }
             let size = try await track.load(.naturalSize)
-            return Int(min(size.width, size.height))
+            return Int(min(abs(size.width), abs(size.height)))
         }
-        return (lines ?? Int.max) <= cap
     }
 
     /// TikWM allows about one request a second.
@@ -81,7 +97,7 @@ enum TikTok {
             let status = intValue(result["status"])
             if status == 2 {
                 let detail = result["detail"] as? [String: Any] ?? [:]
-                let urls = ["play_url", "download_url"].compactMap { (detail[$0] as? String).flatMap(URL.init(string:)) }
+                let urls = ["play_url", "download_url"].compactMap { (detail[$0] as? String).flatMap(webURL) }
                 if urls.isEmpty { throw AppError("no original file") }
                 return urls
             }
@@ -99,7 +115,7 @@ enum TikTok {
             guard let h = Range(m.range(at: 1), in: html), let t = Range(m.range(at: 2), in: html),
                   html[t].contains("MP4 HD") else { continue }
             let href = html[h].replacingOccurrences(of: "&amp;", with: "&")
-            return [MusicallyDown.directURL(href), URL(string: href)].compactMap { $0 }
+            return [MusicallyDown.directURL(href), webURL(href)].compactMap { $0 }
         }
         throw AppError("HD wasn't offered")
     }
@@ -110,9 +126,10 @@ enum TikTok {
         let d = try await tikwmCall(Net.postForm("https://www.tikwm.com/api/", ["url": link.absoluteString, "hd": "1"],
                                                  headers: ["User-Agent": Net.desktopUA]))
         if let images = d["images"] as? [String], !images.isEmpty { return try photos(images.map { [$0] }) }
-        var urls = ["hdplay", "play"].compactMap { (d[$0] as? String).flatMap(URL.init(string:)) }
+        var urls = ["hdplay", "play"].compactMap { (d[$0] as? String).flatMap(webURL) }
         guard let hd = urls.first else { throw AppError("no video link") }
-        if urls.count > 1, await !fits(hd, quality) { urls.removeFirst() }
+        // hdplay is never above 1080p. For lower limits it has to be measured; if that fails, play is the safe one.
+        if urls.count > 1, let cap = quality.cap, cap < 1080, (await lines(hd) ?? .max) > cap { urls.removeFirst() }
         return Extraction(items: [.video(RemoteFile(urls: urls, headers: headers))])
     }
 
@@ -135,12 +152,12 @@ enum TikTok {
             // bytevc2 is TikTok's private codec; media-video-hvc1 files have no sound
             guard let p = b["PlayAddr"] as? [String: Any], !((b["CodecType"] as? String) ?? "").contains("266"),
                   !((p["UrlKey"] as? String) ?? "").contains("bytevc2") else { return nil }
-            let urls = ((p["UrlList"] as? [String]) ?? []).filter { !$0.contains("media-video-hvc1") }.compactMap(URL.init(string:))
+            let urls = ((p["UrlList"] as? [String]) ?? []).filter { !$0.contains("media-video-hvc1") }.compactMap(webURL)
             guard !urls.isEmpty else { return nil }
             return Version(urls: urls, lines: min(intValue(p["Width"]), intValue(p["Height"])), bitrate: intValue(b["Bitrate"]))
         }
         var urls = quality.allowed(versions) { $0.lines }.max { ($0.lines, $0.bitrate) < ($1.lines, $1.bitrate) }?.urls ?? []
-        if urls.isEmpty, let s = video["playAddr"] as? String, let u = URL(string: s) { urls = [u] }
+        if urls.isEmpty, let s = video["playAddr"] as? String, let u = webURL(s) { urls = [u] }
         guard !urls.isEmpty else { throw AppError("no video link") }
 
         var h = headers   // the files are only given to whoever opened the page
@@ -154,9 +171,10 @@ enum TikTok {
             let s = u.absoluteString.lowercased()
             return s.contains("jpeg") || s.contains("jpg") ? 0 : (s.contains("webp") || s.contains("heic") ? 2 : 1)
         }
-        let items: [MediaItem] = lists.compactMap { list in
-            let urls = list.compactMap(URL.init(string:)).sorted { score($0) < score($1) }
-            return urls.isEmpty ? nil : .photo(RemoteFile(urls: urls, headers: headers))
+        let items = try lists.map { list -> MediaItem in
+            let urls = list.compactMap(webURL).sorted { score($0) < score($1) }
+            guard !urls.isEmpty else { throw AppError("one of the pictures couldn't be read") }
+            return .photo(RemoteFile(urls: urls, headers: headers))
         }
         guard !items.isEmpty else { throw AppError("This photo post has no pictures") }
         return Extraction(items: items)
@@ -175,7 +193,7 @@ enum TikTok {
 
         var urls: [URL] = []
         for key in ["direct", "proxied"] {
-            if let s = o[key] as? String, let u = URL(string: s), !urls.contains(u) { urls.append(u) }
+            if let s = o[key] as? String, let u = webURL(s), !urls.contains(u) { urls.append(u) }
         }
         guard let first = urls.first else { throw AppError("no video link") }
         // last resort: stream it through the helper

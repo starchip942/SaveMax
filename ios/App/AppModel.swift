@@ -26,6 +26,10 @@ final class AppModel: ObservableObject {
         NotificationCenter.default.addObserver(forName: UIPasteboard.changedNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in self?.checkClipboard() }
         }
+        // Links iOS cut off by closing the app get one more try.
+        let left = unfinished
+        unfinished = [:]
+        for (link, tries) in left where tries < 2 { submit(link, tries: tries + 1) }
     }
 
     // MARK: clipboard
@@ -51,14 +55,21 @@ final class AppModel: ObservableObject {
         set { defaults.set(Array(newValue.suffix(300)), forKey: "seenLinks") }
     }
 
+    /// Links being worked on, with how often they were started.
+    private var unfinished: [String: Int] {
+        get { (defaults.dictionary(forKey: "unfinishedLinks") as? [String: Int]) ?? [:] }
+        set { defaults.set(newValue, forKey: "unfinishedLinks") }
+    }
+
     // MARK: queue
 
     @discardableResult
-    func submit(_ text: String, automatic: Bool = false) -> Bool {
+    func submit(_ text: String, automatic: Bool = false, tries: Int = 1) -> Bool {
         guard let url = findLink(in: text), let platform = Platform.detect(url) else { return false }
         let key = url.absoluteString
-        if automatic && (seen.contains(key) || jobs.contains { $0.link == url && $0.state != .failed }) { return false }
-        seen.append(key)
+        if jobs.contains(where: { $0.link == url && ($0.state == .waiting || $0.state == .working) }) { return true }
+        if automatic && seen.contains(key) { return false }
+        unfinished[key] = tries
         jobs.insert(Job(link: url, platform: platform, quality: quality), at: 0)
         Task { await runQueue() }
         return true
@@ -71,24 +82,16 @@ final class AppModel: ObservableObject {
         jobs[i].state = .waiting
         jobs[i].quality = quality
         jobs[i].detail = "Waiting…"
+        unfinished[job.link.absoluteString] = 1
         Task { await runQueue() }
     }
 
     private func runQueue() async {
         guard !running else { return }
         running = true
-        // iOS stops the app for good if this isn't ended when its time is up.
-        var bg = UIBackgroundTaskIdentifier.invalid
-        func endBackground() {
-            guard bg != .invalid else { return }
-            UIApplication.shared.endBackgroundTask(bg)
-            bg = .invalid
-        }
-        bg = UIApplication.shared.beginBackgroundTask(withName: "save") { MainActor.assumeIsolated { endBackground() } }
         while let i = jobs.lastIndex(where: { $0.state == .waiting }) {
             await process(jobs[i].id)
         }
-        endBackground()
         running = false
     }
 
@@ -98,15 +101,37 @@ final class AppModel: ObservableObject {
 
     private func process(_ id: UUID) async {
         guard let job = jobs.first(where: { $0.id == id }) else { return }
+        let background = BackgroundTime()
+        defer { background.end() }
+        defer { unfinished[job.link.absoluteString] = nil }
         update(id) { $0.state = .working; $0.detail = "Finding the best quality…"; $0.progress = nil }
         do {
             let result = try await Pipeline.run(job.link, platform: job.platform, quality: job.quality) { [weak self] text, progress in
                 self?.update(id) { $0.detail = text; $0.progress = progress }
             }
+            seen.append(job.link.absoluteString)
             update(id) { $0.state = .done; $0.progress = nil; $0.detail = result.summary
                 $0.method = result.method; $0.skipped = result.skipped }
         } catch {
             update(id) { $0.state = .failed; $0.progress = nil; $0.detail = error.localizedDescription }
         }
+    }
+}
+
+/// A little time to finish when the app is left. iOS closes the app if this isn't ended in time.
+@MainActor
+private final class BackgroundTime {
+    private var id = UIBackgroundTaskIdentifier.invalid
+
+    init() {
+        id = UIApplication.shared.beginBackgroundTask(withName: "save") { [weak self] in
+            MainActor.assumeIsolated { self?.end() }
+        }
+    }
+
+    func end() {
+        guard id != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(id)
+        id = .invalid
     }
 }

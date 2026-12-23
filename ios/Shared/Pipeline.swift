@@ -27,7 +27,7 @@ enum Pipeline {
         for (n, method) in methods.enumerated() {
             if n > 0 { await status("Trying \(method.name)…", nil) }
             do {
-                let files = try await prepare(method.find(), status: status)
+                let files = try await prepare(withTimeout(45) { try await method.find() }, status: status)
                 return try await save(files, method: method.name, skipped: skipped)
             } catch let error as SaveError {
                 throw error.reason
@@ -44,19 +44,18 @@ enum Pipeline {
         throw AppError(message)
     }
 
-    /// Photos refused the file: another download method won't help.
+    /// Photos can't be written to at all: another download method won't help.
     private struct SaveError: Error { let reason: Error }
 
     private static func save(_ files: [Ready], method: String, skipped: [String]) async throws -> Outcome {
         defer { files.forEach { try? FileManager.default.removeItem(at: $0.file) } }
         let info = files.count == 1 ? await Saver.describe(files[0].file, isVideo: files[0].isVideo) : ""
-        var date = Date()
-        do {
-            for f in files {
-                try await Saver.add(f.file, isVideo: f.isVideo, date: date)
-                date = date.addingTimeInterval(1)   // keeps carousels in order
-            }
-        } catch { throw SaveError(reason: error) }
+        try Task.checkCancellation()
+        do { try await Saver.add(files.map { ($0.file, $0.isVideo) }) } catch {
+            // Anything else, such as a kind of video Photos can't take, is worth another method.
+            if Saver.isPhotosUnavailable(error) { throw SaveError(reason: error) }
+            throw error
+        }
         let what = files.count > 1 ? "\(files.count) items" : (files[0].isVideo ? "Video" : "Photo")
         return Outcome(summary: "\(what) saved to Photos" + (info.isEmpty ? "" : " · \(info)"), method: method, skipped: skipped)
     }
@@ -106,20 +105,14 @@ enum Pipeline {
             await finishing("Cleaning and saving…")
             return Ready(file: try await Saver.cleanVideo(video: raw, audio: nil), isVideo: true)
 
-        case .split(let v, let a, let backup):
+        case .split(let v, let a):
             let rawV = tmp.appendingPathComponent(UUID().uuidString + ".mp4")
             let rawA = tmp.appendingPathComponent(UUID().uuidString + ".m4a")
             defer { try? FileManager.default.removeItem(at: rawV); try? FileManager.default.removeItem(at: rawA) }
-            do {
-                try await Downloader.fetch(v, to: rawV, progress: progress("Video "))
-                try await Downloader.fetch(a, to: rawA, progress: progress("Sound "))
-                await finishing("Joining and saving…")
-                return Ready(file: try await Saver.cleanVideo(video: rawV, audio: rawA), isVideo: true)
-            } catch {
-                try Task.checkCancellation()
-                guard let backup else { throw error }
-                return try await prepare(.video(backup), label: label, status: status)
-            }
+            try await Downloader.fetch(v, to: rawV, progress: progress("Video "))
+            try await Downloader.fetch(a, to: rawA, progress: progress("Sound "))
+            await finishing("Joining and saving…")
+            return Ready(file: try await Saver.cleanVideo(video: rawV, audio: rawA), isVideo: true)
 
         case .photo(let f):
             let raw = tmp.appendingPathComponent(UUID().uuidString)

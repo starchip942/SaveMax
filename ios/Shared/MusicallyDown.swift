@@ -54,7 +54,7 @@ enum MusicallyDown {
         let html = String(decoding: page, as: UTF8.self)
         let buttons = Self.buttons(html)
         let hd = buttons["hd_download_click"]
-        guard let proxied = hd ?? buttons["mp4_download_click"], let proxiedURL = URL(string: proxied) else {
+        guard let proxied = hd ?? buttons["mp4_download_click"], let proxiedURL = webURL(proxied) else {
             throw AppError("MusicallyDown gave no video link")
         }
         var urls: [URL] = []
@@ -87,6 +87,6 @@ enum MusicallyDown {
         guard let data = Data(base64Encoded: b64),
               let payload = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let s = payload["url"] as? String else { return nil }
-        return URL(string: s)
+        return webURL(s)
     }
 }

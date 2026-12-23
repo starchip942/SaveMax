@@ -12,7 +12,7 @@ Every site has several methods, tried best first. If one fails, also halfway thr
 
 When a site stops working, yt-dlp's source is the place to look for new values (`youtube/_base.py`, `instagram.py`, `twitter.py`).
 
-**Quality** is picked on the main screen and remembered, so pasting still saves right away. The Share button uses the same choice. If a post has nothing within the limit, the smallest version is saved.
+**Quality** is picked on the main screen and remembered, so pasting still saves right away. The Share button uses the same choice. If a post has nothing within the limit, the smallest version is saved. A few last-resort backups offer only one version, which can be above the limit.
 
 ## Decisions
 - Installed as an IPA, not from the App Store.

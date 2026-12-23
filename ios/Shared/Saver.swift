@@ -113,13 +113,23 @@ enum Saver {
         return parts.joined(separator: " · ")
     }
 
-    static func add(_ file: URL, isVideo: Bool, date: Date) async throws {
+    /// Adds a whole post at once: either everything lands in Photos or nothing does.
+    static func add(_ files: [(url: URL, isVideo: Bool)]) async throws {
+        let now = Date()
         try await PHPhotoLibrary.shared().performChanges {
-            let request = PHAssetCreationRequest.forAsset()
-            request.creationDate = date
-            let options = PHAssetResourceCreationOptions()
-            options.shouldMoveFile = true
-            request.addResource(with: isVideo ? .video : .photo, fileURL: file, options: options)
+            for (n, file) in files.enumerated() {
+                let request = PHAssetCreationRequest.forAsset()
+                request.creationDate = now.addingTimeInterval(Double(n))   // keeps carousels in order
+                let options = PHAssetResourceCreationOptions()
+                options.shouldMoveFile = true
+                request.addResource(with: file.isVideo ? .video : .photo, fileURL: file.url, options: options)
+            }
         }
+    }
+
+    /// No permission, or no space left.
+    static func isPhotosUnavailable(_ error: Error) -> Bool {
+        guard let code = (error as? PHPhotosError)?.code else { return false }
+        return code == .accessUserDenied || code == .accessRestricted || code == .notEnoughSpace
     }
 }
