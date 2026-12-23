@@ -39,22 +39,32 @@ final class SaveMaxTests: XCTestCase {
     }
 
     /// Copy a link, open the app: it has to save without another tap.
-    private func copyAndOpen(_ link: String, _ name: String, wait: TimeInterval = 150) {
+    private func copyAndOpen(_ link: String, _ name: String, wait: TimeInterval = 150, pick: Int? = nil) {
         app.launchArguments = ["-tab", "single"]
         app.terminate()
         UIPasteboard.general.string = link
         app.launch()
         allow(for: 8)
         XCTAssertTrue(app.buttons["Stop"].firstMatch.exists || text("saved to Photos").exists || app.buttons["Try again"].exists, "\(name): didn't start by itself")
+        if let pick {
+            let first = app.buttons["Picture 1"].firstMatch
+            XCTAssertTrue(first.waitForExistence(timeout: 40), "\(name): no picture picker")
+            Thread.sleep(forTimeInterval: 6)   // the pictures load
+            if pick > 0 { first.tap() }
+            shot(name + "-picker")
+            let save = app.buttons.containing(NSPredicate(format: "label BEGINSWITH 'Save '")).firstMatch
+            print("SCREEN \(name): picker says \(save.label)")
+            save.tap()
+        }
         finish(name, wait: wait)
         XCTAssertTrue(text("saved to Photos").exists, "\(name): not saved")
     }
 
     func test1TikTokVideo() { copyAndOpen("https://www.tiktok.com/@nasa/video/7710449624397450509", "tiktok-video") }
-    func test1TikTokPhotos() { copyAndOpen("https://www.tiktok.com/@nasa/photo/7720374260904037646", "tiktok-photos") }
+    func test1TikTokPhotos() { copyAndOpen("https://www.tiktok.com/@nasa/photo/7720374260904037646", "tiktok-photos", pick: 1) }
     func test2XVideo() { copyAndOpen("https://x.com/BrooklynNets/status/1349794411333394432", "x-video") }
     func test2InstagramReel() { copyAndOpen("https://www.instagram.com/p/DhDcixoBYKn/", "instagram-video", wait: 400) }
-    func test2InstagramCarousel() { copyAndOpen("https://www.instagram.com/p/DglmiDRjKE5/", "instagram-carousel") }
+    func test2InstagramCarousel() { copyAndOpen("https://www.instagram.com/p/DglmiDRjKE5/", "instagram-carousel", pick: 0) }
     func test2YouTube() { copyAndOpen("https://www.youtube.com/watch?v=jNQXAC9IVRw", "youtube-video") }
 
     private func bulk(_ site: String, _ entries: [String], newest10: Bool, _ name: String) {

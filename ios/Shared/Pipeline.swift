@@ -16,7 +16,10 @@ enum Pipeline {
     /// What a post is remembered by, however its link was written.
     static func key(_ platform: Platform, _ id: String) -> String { "\(platform.rawValue):\(id)" }
 
-    static func run(_ given: URL, platform: Platform, quality: Quality, status: @escaping Status) async throws -> Outcome {
+    /// Asks which items of a post to save.
+    typealias Choose = @MainActor ([Preview]) async throws -> Set<Int>
+
+    static func run(_ given: URL, platform: Platform, quality: Quality, choose: Choose? = nil, status: @escaping Status) async throws -> Outcome {
         try await Saver.ensureAccess()
         let link = (try? await Links.resolved(given, platform)) ?? given
         let post = Links.postID(link, platform).map { key(platform, $0) }
@@ -30,6 +33,7 @@ enum Pipeline {
 
         // Nothing goes into Photos until a method has delivered the whole post, so a backup never makes doubles.
         var skipped: [String] = []
+        var picked: Set<Int>?, outOf = 0   // asked once, also when a backup takes over
         for (n, method) in methods.enumerated() {
             if n > 0 { await status("Trying \(method.name)…", nil) }
             var tries = 0
@@ -37,9 +41,18 @@ enum Pipeline {
                 let leftBefore = await AppLeft.times
                 tries += 1
                 do {
-                    let found = try await withTimeout(45) { try await method.find() }
+                    var found = try await withTimeout(45) { try await method.find() }
+                    if let choose, found.items.count > 1, found.previews.count == found.items.count {
+                        if picked == nil || outOf != found.items.count {
+                            await status("Choose what to save", nil)
+                            outOf = found.items.count
+                            picked = try await choose(found.previews)
+                        }
+                        found.items = found.items.enumerated().filter { picked!.contains($0.offset) }.map(\.element)
+                    }
                     let files = try await prepare(found, status: status)
-                    return try await save(files, method: method.name + (found.note.map { ", " + $0 } ?? ""), skipped: skipped, post: post)
+                    return try await save(files, method: method.name + (found.note.map { ", " + $0 } ?? ""), skipped: skipped,
+                                          post: picked.map { $0.count == outOf } ?? true ? post : nil)   // a part doesn't count as saved
                 } catch let error as SaveError {
                     throw error.reason
                 } catch {

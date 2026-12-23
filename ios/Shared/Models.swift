@@ -47,6 +47,13 @@ struct Extraction {
     var items: [MediaItem]
     /// Shown behind the method's name.
     var note: String? = nil
+    /// A picture of each item, for posts someone can choose from.
+    var previews: [Preview] = []
+}
+
+struct Preview {
+    let file: RemoteFile?
+    let isVideo: Bool
 }
 
 /// One way of getting a post. A platform lists its methods best first; if one fails, also halfway

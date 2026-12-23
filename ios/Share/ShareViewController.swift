@@ -39,7 +39,12 @@ final class ShareViewController: UIViewController {
         state.platform = platform
         removeLeftovers(olderThan: 3600)
         do {
-            let result = try await Pipeline.run(link, platform: platform, quality: state.quality) { [weak self] text, progress in
+            let result = try await Pipeline.run(link, platform: platform, quality: state.quality, choose: Choosing.isOn ? { [weak self] previews in
+                let choice = Choice(previews)
+                self?.state.choice = choice
+                defer { self?.state.choice = nil }
+                return try await choice.wait()
+            } : nil) { [weak self] text, progress in
                 self?.state.text = text
                 self?.state.progress = progress
             }
@@ -81,6 +86,7 @@ final class ShareViewController: UIViewController {
     @Published var failed = false
     @Published var platform: Platform?
     @Published var method: String?
+    @Published var choice: Choice?
     let quality = Quality.saved
 
     func fail(_ message: String) {
@@ -95,6 +101,18 @@ struct ShareView: View {
     let close: () -> Void
 
     var body: some View {
+        if let choice = state.choice {
+            VStack {
+                ScrollView { PicturePicker(choice: choice).padding() }
+                Button("Cancel", action: close).buttonStyle(.bordered).padding(.bottom, 20)
+            }
+            .background(Color(uiColor: .systemBackground))
+        } else {
+            progress
+        }
+    }
+
+    private var progress: some View {
         VStack(spacing: 16) {
             Spacer()
             Group {

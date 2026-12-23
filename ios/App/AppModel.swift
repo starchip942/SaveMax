@@ -12,6 +12,8 @@ struct Job: Identifiable {
     var progress: Double? = nil
     var method: String? = nil
     var skipped: [String] = []
+    /// Set while the app waits to hear which pictures to save.
+    var choice: Choice? = nil
 }
 
 @MainActor
@@ -136,7 +138,16 @@ final class AppModel: ObservableObject {
         defer { KeepAwake.end() }
         update(id) { $0.state = .working; $0.detail = "Finding the best quality…"; $0.progress = nil }
         let work = Task {
-            try await Pipeline.run(job.link, platform: job.platform, quality: job.quality) { [weak self] text, progress in
+            try await Pipeline.run(job.link, platform: job.platform, quality: job.quality, choose: Choosing.isOn ? { [weak self] previews in
+                let choice = Choice(previews)
+                self?.update(id) { $0.choice = choice }
+                KeepAwake.end()   // nobody may be looking
+                defer {
+                    KeepAwake.begin()
+                    self?.update(id) { $0.choice = nil }
+                }
+                return try await choice.wait()
+            } : nil) { [weak self] text, progress in
                 self?.update(id) { $0.detail = text; $0.progress = progress }
             }
         }

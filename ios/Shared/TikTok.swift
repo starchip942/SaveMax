@@ -217,13 +217,13 @@ enum TikTok {
             let s = u.absoluteString.lowercased()
             return s.contains("jpeg") || s.contains("jpg") ? 0 : (s.contains("webp") || s.contains("heic") ? 2 : 1)
         }
-        let items = try lists.map { list -> MediaItem in
+        let files = try lists.map { list -> RemoteFile in
             let urls = list.compactMap(webURL).sorted { score($0) < score($1) }
             guard !urls.isEmpty else { throw AppError("one of the pictures couldn't be read") }
-            return .photo(RemoteFile(urls: urls, headers: headers))
+            return RemoteFile(urls: urls, headers: headers)
         }
-        guard !items.isEmpty else { throw AppError("This photo post has no pictures") }
-        return Extraction(items: items)
+        guard !files.isEmpty else { throw AppError("This photo post has no pictures") }
+        return Extraction(items: files.map { .photo($0) }, previews: files.map { Preview(file: $0, isVideo: false) })
     }
 
     // MARK: the Cloudflare helper (MusicallyDown from another address; also does photo posts)

@@ -55,7 +55,15 @@ enum Instagram {
             guard let found = item(part, quality, ready) else { throw AppError("part of the post couldn't be read") }
             return found
         }
-        return Extraction(items: items)
+        let previews = zip(parts(media), items).map { part, item -> Preview in
+            if case .photo(let file) = item { return Preview(file: file, isVideo: false) }
+            return Preview(file: remote(pictures(part), smaller: true), isVideo: true)   // a video's cover
+        }
+        return Extraction(items: items, previews: previews)
+    }
+
+    private static func pictures(_ m: [String: Any]) -> [[String: Any]] {
+        ((m["image_versions2"] as? [String: Any])?["candidates"] as? [[String: Any]]) ?? []
     }
 
     private static func parts(_ media: [String: Any]) -> [[String: Any]] {
@@ -69,7 +77,7 @@ enum Instagram {
         let single = remote(versions, smaller: ready)
         let manifest = m["video_dash_manifest"] as? String
         guard single != nil || manifest != nil || intValue(m["media_type"]) == 2 else {
-            return remote(((m["image_versions2"] as? [String: Any])?["candidates"] as? [[String: Any]]) ?? [], smaller: ready).map { .photo($0) }
+            return remote(pictures(m), smaller: ready).map { .photo($0) }
         }
 
         // From here it's a video, so its cover picture is never an answer.

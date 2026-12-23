@@ -12,6 +12,8 @@ Every site has several methods, tried best first. If one fails, also halfway thr
 
 **Tabs.** *Video*: one link, saved as soon as it's pasted. *Bulk*: pick a site, fill in several links and tap Save. For TikTok and Instagram a field can also be a username or profile link, which saves the whole profile (or the newest 10, 30 or 100). While Bulk is open, copied links land in its fields instead of being saved at once. Every saved post is remembered, and skipped when you download its profile; Settings can forget them. What wasn't saved yet is still there after a restart. If a site stops listing a profile halfway, the posts found so far are saved and the app says that older ones are missing. Keep the app open during a long run.
 
+**Choosing pictures.** For TikTok and Instagram posts with more than one picture the Video tab and the Share button show them, all ticked, and wait for Save. Everything else still saves by itself, and Bulk always takes whole posts. Settings can turn the question off. A post saved in part isn't remembered as saved.
+
 **Profile lists.** TikTok: `/api/creator/item_list/`, walked back by date. Instagram: the visitor queries `PolarisLoggedOutDesktopWWWProfilePostsTabContentQuery` and its `_connection` for the next pages. With an account it's `PolarisProfilePostsTabContentQuery_connection`; the app looks up a new number for that one by itself if Instagram changes it.
 
 **Signing in** (Instagram and TikTok) is only for private accounts you follow. You sign in on the site's own page; the session is kept in the keychain and only sent to that site, never to TikWM or the other services. Those can't see private posts, so private TikToks come from TikTok itself, in the best version its website has, not the original upload.

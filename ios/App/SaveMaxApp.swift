@@ -65,6 +65,7 @@ struct ContentView: View {
                     Section("Downloads") {
                         ForEach(model.jobs) { job in
                             JobRow(job: job)
+                            if let choice = job.choice { PicturePicker(choice: choice) }
                             if job.state == .working || job.state == .waiting { Button("Stop", role: .destructive) { model.stop(job) } }
                             if job.state == .failed, WebLogin.of(job.platform) != nil, !accounts.signedIn.contains(job.platform) {
                                 SignInButton(platform: job.platform)
@@ -132,7 +133,7 @@ struct JobRow: View {
                     }
                     .font(.caption2).foregroundStyle(.secondary)
                 }
-                if job.state == .working {
+                if job.state == .working && job.choice == nil {
                     if let p = job.progress { ProgressView(value: p) } else { ProgressView().controlSize(.small) }
                 }
             }
@@ -150,6 +151,7 @@ struct SettingsView: View {
     @EnvironmentObject var accounts: Accounts
     @Environment(\.dismiss) private var dismiss
     @State private var savedCount = SavedPosts.count
+    @State private var chooses = Choosing.isOn
 
     var body: some View {
         NavigationStack {
@@ -160,6 +162,12 @@ struct SettingsView: View {
                     }
                 } footer: {
                     Text("So it never asks before pasting: Settings → SaveMax → Paste from Other Apps → Allow.")
+                }
+
+                Section {
+                    Toggle("Choose pictures", isOn: $chooses).onChange(of: chooses) { _, now in Choosing.isOn = now }
+                } footer: {
+                    Text("For TikTok and Instagram posts with more than one picture, asks which ones to save. Off, or in Bulk, all of them are saved.")
                 }
 
                 Section {
