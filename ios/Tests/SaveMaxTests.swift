@@ -114,7 +114,8 @@ final class SaveMaxTests: XCTestCase {
     }
 
     func test3BulkTikTokProfile() { bulk("TikTok", ["nasa"], newest10: true, "bulk-tiktok") }
-    func test3BulkInstagramProfile() { bulk("Instagram", ["nasawebb"], newest10: true, "bulk-instagram", extra: ["-quality", "720"])   // the simulator converts too slowly for ten }
+    /// In 720p, because the simulator is too slow to convert ten videos.
+    func test3BulkInstagramProfile() { bulk("Instagram", ["nasawebb"], newest10: true, "bulk-instagram", extra: ["-quality", "720"]) }
     func test3BulkX() {
         bulk("X", ["https://x.com/BrooklynNets/status/1349794411333394432", "https://x.com/historyinmemes/status/1790637656616943991"], newest10: false, "bulk-x")
     }
