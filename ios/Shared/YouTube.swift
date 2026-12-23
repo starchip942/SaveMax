@@ -48,7 +48,7 @@ enum YouTube {
             Method(name: label(client)) {
                 for _ in 1...(client.name == "VISIONOS" ? 3 : 1) {
                     guard let pick = choose(try await streams(id, client), client, quality) else { throw AppError("no usable download") }
-                    if await isComplete(pick) { return pick }
+                    if try await isComplete(pick) { return pick }
                 }
                 throw AppError("YouTube only gives the beginning of the file")
             }
@@ -61,10 +61,12 @@ enum YouTube {
     }
 
     /// Some visits only get the first megabyte. Asking for the last bytes shows it before downloading anything.
-    private static func isComplete(_ pick: Extraction) async -> Bool {
+    private static func isComplete(_ pick: Extraction) async throws -> Bool {
         guard case .split(let video, _)? = pick.items.first, let size = video.size, let url = video.urls.first else { return true }
         let end = Downloader.piece(of: url, from: max(0, size - 1000), to: size - 1)
-        return (try? await Net.data(Net.request(end, headers: video.headers))) != nil
+        // Only YouTube's own no counts; a lost connection is a different problem.
+        do { _ = try await Net.data(Net.request(end, headers: video.headers)) } catch is AppError { return false }
+        return true
     }
 
     private static func streams(_ id: String, _ client: Client) async throws -> [String: Any] {

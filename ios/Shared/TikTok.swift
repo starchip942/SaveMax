@@ -159,19 +159,23 @@ enum TikTok {
     /// Asked without your account: does TikTok call this post, or everything of its account, private?
     private static func isPrivate(_ link: URL) async -> Bool {
         guard let page = try? await postPage(link, headers) else { return false }
-        return isPrivate(page.html)
+        return [10216, 10222].contains(status(page.html))
     }
 
-    private static func isPrivate(_ html: String) -> Bool {
-        guard let data = pageData(html), let detail = findObject("webapp.video-detail", in: data) else { return false }
-        return [10216, 10222].contains(intValue(detail["statusCode"]))
+    /// TikTok's own verdict on a post, 0 when all is well.
+    private static func status(_ html: String) -> Int {
+        pageData(html).flatMap { findObject("webapp.video-detail", in: $0) }.map { intValue($0["statusCode"]) } ?? 0
     }
 
     /// The versions TikTok's own web player picks from.
     private static func website(_ link: URL, _ quality: Quality, _ login: WebLogin? = nil) async throws -> Extraction {
         let page = try await postPage(link, login?.headers() ?? headers)
         guard let data = pageData(page.html), let item = findObject("itemStruct", in: data) else {
-            throw AppError(isPrivate(page.html) ? "TikTok says this post is private" : "TikTok didn't show the post")
+            switch status(page.html) {
+            case 10204: throw AppError("TikTok says this post was deleted")
+            case 10216, 10222: throw AppError("TikTok says this post is private")
+            default: throw AppError("TikTok didn't show the post")
+            }
         }
 
         if let images = (item["imagePost"] as? [String: Any])?["images"] as? [[String: Any]] {

@@ -77,7 +77,7 @@ enum Links {
             if let found = meant(next, platform) { return found }
             place = next
         }
-        throw AppError("This short link doesn't lead to a \(platform.rawValue) post")
+        throw AppError("This short link doesn't lead to a post on \(platform.rawValue) any more")
     }
 
     /// The post or profile address in `url`, also when it's a sign-in page that remembers where you were going.

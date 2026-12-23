@@ -140,6 +140,8 @@ final class BulkModel: ObservableObject {
                let real = try? await Links.resolved(link, platform), let found = BulkInput.entry(real, platform) { entry = found }
             switch entry {
             case .post(let link):
+                // The same post under another kind of link, or from a profile above.
+                if let id = Links.postID(link, platform), items.contains(where: { Links.postID($0.link, platform) == id }) { continue }
                 items.append(Item(link: link, platform: platform, profileKey: nil))
             case .profile(let name):
                 status = "Looking up @\(name)…"
@@ -149,7 +151,8 @@ final class BulkModel: ObservableObject {
                     }
                     let fresh = posts.filter { !SavedPosts.contains(SavedPosts.key(platform, $0.id)) }
                     if fresh.count < posts.count { notes.append("@\(name): \(posts.count - fresh.count) of \(posts.count) posts were saved before, so they're skipped.") }
-                    items += fresh.reversed().map { Item(link: $0.link, platform: platform, profileKey: SavedPosts.key(platform, $0.id)) }
+                    let present = Set(items.compactMap { Links.postID($0.link, platform) })
+                    items += fresh.reversed().filter { !present.contains($0.id) }.map { Item(link: $0.link, platform: platform, profileKey: SavedPosts.key(platform, $0.id)) }
                 } catch {
                     if Task.isCancelled { return }
                     notes.append("@\(name): \(error.localizedDescription)")
