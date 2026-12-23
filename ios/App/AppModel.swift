@@ -19,6 +19,9 @@ final class AppModel: ObservableObject {
     @Published var jobs: [Job] = []
     /// Used for every new link; remembered between launches.
     @Published var quality = Quality.saved { didSet { Quality.saved = quality } }
+    /// Puts a copied link in the Bulk download box. Used instead of saving at once while that tab is open.
+    var collect: ((String) -> Void)?
+    private var onBulkTab: Bool { defaults.string(forKey: "tab") == "bulk" }   // the app remembers the open tab there
     private var running = false
     private let defaults = UserDefaults.standard
 
@@ -45,7 +48,11 @@ final class AppModel: ObservableObject {
             guard case .success(let found) = result, found.contains(.probableWebURL) else { return }
             Task { @MainActor in
                 let text = pb.string ?? pb.url?.absoluteString ?? ""
-                self.submit(text, automatic: true)
+                if self.onBulkTab {
+                    if findLink(in: text) != nil { self.collect?(text) }
+                } else {
+                    self.submit(text, automatic: true)
+                }
             }
         }
     }
@@ -86,6 +93,11 @@ final class AppModel: ObservableObject {
         Task { await runQueue() }
     }
 
+    /// After signing in: give the posts that failed on that site another go.
+    func retryFailed(on platforms: Set<Platform>) {
+        for job in jobs where platforms.contains(job.platform) && job.state == .failed { retry(job) }
+    }
+
     private func runQueue() async {
         guard !running else { return }
         running = true
@@ -120,7 +132,7 @@ final class AppModel: ObservableObject {
 
 /// A little time to finish when the app is left. iOS closes the app if this isn't ended in time.
 @MainActor
-private final class BackgroundTime {
+final class BackgroundTime {
     private var id = UIBackgroundTaskIdentifier.invalid
 
     init() {

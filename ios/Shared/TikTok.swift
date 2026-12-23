@@ -5,6 +5,8 @@ import Foundation
 /// doesn't hand it out; TikWM does ("original" tasks), and MusicallyDown's and TikVid's HD buttons
 /// give that very same file. So TikWM is asked directly, with the other two as backups. After those come
 /// TikTok's own compressed versions, and last the Cloudflare helper.
+/// None of those services can see private posts, so with one of those only TikTok itself is asked, with
+/// your account. Your sign-in never goes to the services.
 enum TikTok {
     static let helper = URL(string: "https://asafa.metesahin10.workers.dev/")!
     static let headers = ["User-Agent": Net.desktopUA, "Referer": "https://www.tiktok.com/"]
@@ -15,6 +17,9 @@ enum TikTok {
         let tikwm = Method(name: "TikWM") { try await tikwmStandard(full, quality) }
         let site = Method(name: "TikTok website") { try await website(full, quality) }
         let own = Method(name: "SaveMax helper") { try await viaHelper(full) }
+        if WebLogin.tiktok.isSignedIn, await isPrivate(full) {
+            return [Method(name: "TikTok (your account)") { try await website(full, quality, WebLogin.tiktok) }]
+        }
         if full.path.contains("/photo/") { return [site, tikwm, own] }
 
         return [
@@ -133,14 +138,37 @@ enum TikTok {
         return Extraction(items: [.video(RemoteFile(urls: urls, headers: headers))])
     }
 
+    /// The data TikTok puts in its pages for its own scripts.
+    static func pageData(_ html: String) -> Any? {
+        guard let mark = html.range(of: "__UNIVERSAL_DATA_FOR_REHYDRATION__"),
+              let open = html.range(of: ">", range: mark.upperBound..<html.endIndex),
+              let close = html.range(of: "</script>", range: open.upperBound..<html.endIndex) else { return nil }
+        return try? JSONSerialization.jsonObject(with: Data(html[open.upperBound..<close.lowerBound].utf8))
+    }
+
+    private static func postPage(_ link: URL, _ headers: [String: String]) async throws -> (html: String, url: URL, cookies: [String: String]) {
+        // A photo post's own page doesn't have the pictures in it; the same post opened as a video does.
+        let address = URL(string: link.absoluteString.replacingOccurrences(of: "/photo/", with: "/video/")) ?? link
+        return try await Net.page(address, headers: headers.merging(["Accept-Language": "en-US,en;q=0.9"]) { a, _ in a })
+    }
+
+    /// Asked without your account: does TikTok call this post, or everything of its account, private?
+    private static func isPrivate(_ link: URL) async -> Bool {
+        guard let page = try? await postPage(link, headers) else { return false }
+        return isPrivate(page.html)
+    }
+
+    private static func isPrivate(_ html: String) -> Bool {
+        guard let data = pageData(html), let detail = findObject("webapp.video-detail", in: data) else { return false }
+        return [10216, 10222].contains(intValue(detail["statusCode"]))
+    }
+
     /// The versions TikTok's own web player picks from.
-    private static func website(_ link: URL, _ quality: Quality) async throws -> Extraction {
-        let page = try await Net.page(link, headers: headers.merging(["Accept-Language": "en-US,en;q=0.9"]) { a, _ in a })
-        guard let mark = page.html.range(of: "__UNIVERSAL_DATA_FOR_REHYDRATION__"),
-              let open = page.html.range(of: ">", range: mark.upperBound..<page.html.endIndex),
-              let close = page.html.range(of: "</script>", range: open.upperBound..<page.html.endIndex),
-              let json = try? JSONSerialization.jsonObject(with: Data(page.html[open.upperBound..<close.lowerBound].utf8)),
-              let item = findObject("itemStruct", in: json) else { throw AppError("TikTok didn't show the post") }
+    private static func website(_ link: URL, _ quality: Quality, _ login: WebLogin? = nil) async throws -> Extraction {
+        let page = try await postPage(link, login?.headers() ?? headers)
+        guard let data = pageData(page.html), let item = findObject("itemStruct", in: data) else {
+            throw AppError(isPrivate(page.html) ? "TikTok says this post is private" : "TikTok didn't show the post")
+        }
 
         if let images = (item["imagePost"] as? [String: Any])?["images"] as? [[String: Any]] {
             return try photos(images.map { (($0["imageURL"] as? [String: Any])?["urlList"] as? [String]) ?? [] })
@@ -160,8 +188,10 @@ enum TikTok {
         if urls.isEmpty, let s = video["playAddr"] as? String, let u = webURL(s) { urls = [u] }
         guard !urls.isEmpty else { throw AppError("no video link") }
 
-        var h = headers   // the files are only given to whoever opened the page
-        h["Cookie"] = page.cookies.map { "\($0.key)=\($0.value)" }.joined(separator: "; ")
+        // The files are only given to whoever opened the page. This cookie proves it; the sign-in isn't needed for it.
+        var h = headers
+        if let login { h["User-Agent"] = login.headers()["User-Agent"] }
+        if let pass = page.cookies["tt_chain_token"] ?? login?.cookies()["tt_chain_token"] { h["Cookie"] = "tt_chain_token=\(pass)" }
         return Extraction(items: [.video(RemoteFile(urls: urls, headers: h))])
     }
 

@@ -58,10 +58,9 @@ enum Twitter {
         var features: [String: Bool] = [:]
         on.forEach { features[$0] = true }
         off.forEach { features[$0] = false }
-        func text(_ o: Any) throws -> String { String(decoding: try JSONSerialization.data(withJSONObject: o), as: UTF8.self) }
         let query = Net.form([
-            "variables": try text(["tweetId": id, "withCommunity": false, "includePromotedContent": false, "withVoice": false] as [String: Any]),
-            "features": try text(features), "fieldToggles": #"{"withArticleRichContentState":false}"#,
+            "variables": try jsonText(["tweetId": id, "withCommunity": false, "includePromotedContent": false, "withVoice": false] as [String: Any]),
+            "features": try jsonText(features), "fieldToggles": #"{"withArticleRichContentState":false}"#,
         ])
         let address = "https://api.x.com/graphql/2ICDjqPd81tulZcYrtpTuQ/TweetResultByRestId?" + String(decoding: query, as: UTF8.self)
         let o = try await Net.json(Net.request(URL(string: address)!, headers: headers))

@@ -1,15 +1,33 @@
 import SwiftUI
-import WebKit
 
 @main
 struct SaveMaxApp: App {
     @StateObject private var model = AppModel()
+    @StateObject private var bulk = BulkModel()
+    @StateObject private var accounts = Accounts()
+    @AppStorage("tab") private var tab = Screen.single
     @Environment(\.scenePhase) private var phase
+
+    private enum Screen: String { case single, bulk }
 
     var body: some Scene {
         WindowGroup {
-            ContentView()
-                .environmentObject(model)
+            TabView(selection: $tab) {
+                ContentView()
+                    .tabItem { Label("Video", systemImage: "arrow.down.circle") }
+                    .tag(Screen.single)
+                BulkView()
+                    .tabItem { Label("Bulk", systemImage: "square.stack.3d.down.right") }
+                    .tag(Screen.bulk)
+            }
+            .sheet(item: $accounts.signingIn) { platform in
+                if let login = WebLogin.of(platform) { SignInSheet(login: login) }
+            }
+            .environmentObject(model)
+            .environmentObject(bulk)
+            .environmentObject(accounts)
+            .onAppear { model.collect = { bulk.add($0) } }
+            .onChange(of: accounts.signedIn) { before, now in model.retryFailed(on: now.subtracting(before)) }
         }
         .onChange(of: phase) { _, now in
             if now == .active { model.checkClipboard() }
@@ -19,6 +37,7 @@ struct SaveMaxApp: App {
 
 struct ContentView: View {
     @EnvironmentObject var model: AppModel
+    @EnvironmentObject var accounts: Accounts
     @State private var showSettings = false
 
     var body: some View {
@@ -46,11 +65,10 @@ struct ContentView: View {
                     Section("Downloads") {
                         ForEach(model.jobs) { job in
                             JobRow(job: job)
-                                .swipeActions {
-                                    if job.state == .failed {
-                                        Button("Retry") { model.retry(job) }.tint(.blue)
-                                    }
-                                }
+                            if job.state == .failed, WebLogin.of(job.platform) != nil, !accounts.signedIn.contains(job.platform) {
+                                SignInButton(platform: job.platform)
+                            }
+                            if job.state == .failed { Button("Try again") { model.retry(job) } }
                         }
                     }
                 }
@@ -106,9 +124,9 @@ struct JobRow: View {
 }
 
 struct SettingsView: View {
+    @EnvironmentObject var accounts: Accounts
     @Environment(\.dismiss) private var dismiss
-    @State private var signedIn = false
-    @State private var showLogin = false
+    @State private var savedCount = SavedPosts.count
 
     var body: some View {
         NavigationStack {
@@ -122,41 +140,39 @@ struct SettingsView: View {
                 }
 
                 Section {
-                    if signedIn {
-                        Label("Signed in to Instagram", systemImage: "checkmark.circle.fill")
-                        Button("Sign out", role: .destructive) {
-                            Task { await InstagramLogin.signOut(); signedIn = await InstagramLogin.isSignedIn() }
+                    ForEach([Platform.instagram, .tiktok]) { platform in
+                        if let login = WebLogin.of(platform), accounts.signedIn.contains(platform) {
+                            HStack {
+                                Label(platform.rawValue, systemImage: "checkmark.circle.fill")
+                                Spacer()
+                                Button("Sign out", role: .destructive) { Task { await accounts.signOut(login) } }
+                            }
+                        } else {
+                            Button("Sign in to \(platform.rawValue)") {
+                                dismiss()   // the sign-in page can't open on top of this one
+                                Task {
+                                    try? await Task.sleep(nanoseconds: 600_000_000)
+                                    accounts.signingIn = platform
+                                }
+                            }
                         }
-                    } else {
-                        Button("Sign in to Instagram") { showLogin = true }
                     }
                 } footer: {
-                    Text("Only needed if Instagram won't share a post. You sign in on Instagram's own page; it also gets reels in their best quality.")
+                    Text("For posts and profiles of private accounts you follow. You sign in on the site's own page, and the sign-in stays between this phone and that site. Everything public is still read without your account.")
+                }
+
+                Section {
+                    Button("Forget saved profile posts (\(savedCount))", role: .destructive) {
+                        SavedPosts.forget()
+                        savedCount = 0
+                    }
+                    .disabled(savedCount == 0)
+                } footer: {
+                    Text("Bulk download skips profile posts it saved before. This makes it save them again.")
                 }
             }
             .navigationTitle("Settings")
             .toolbar { Button("Done") { dismiss() } }
-            .task { signedIn = await InstagramLogin.isSignedIn() }
-            .sheet(isPresented: $showLogin, onDismiss: {
-                Task { await InstagramLogin.saveFromWebView(); signedIn = await InstagramLogin.isSignedIn() }
-            }) {
-                NavigationStack {
-                    WebView(url: URL(string: "https://www.instagram.com/accounts/login/")!)
-                        .navigationTitle("Instagram")
-                        .navigationBarTitleDisplayMode(.inline)
-                        .toolbar { Button("Done") { showLogin = false } }
-                }
-            }
         }
     }
-}
-
-struct WebView: UIViewRepresentable {
-    let url: URL
-    func makeUIView(context: Context) -> WKWebView {
-        let w = WKWebView(frame: .zero, configuration: WKWebViewConfiguration())
-        w.load(URLRequest(url: url))
-        return w
-    }
-    func updateUIView(_ view: WKWebView, context: Context) {}
 }

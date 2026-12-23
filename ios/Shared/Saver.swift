@@ -3,6 +3,22 @@ import ImageIO
 import Photos
 import UniformTypeIdentifiers
 
+/// The moment of saving for each item, always later than the one before. That keeps everything in order
+/// at the end of the library, also when many items are saved in the same second.
+enum SaveDates {
+    private static let lock = NSLock()
+    private static var last = Date.distantPast
+
+    static func next(_ count: Int) -> [Date] {
+        lock.lock()
+        defer { lock.unlock() }
+        return (0..<count).map { _ in
+            last = max(Date(), last.addingTimeInterval(0.01))
+            return last
+        }
+    }
+}
+
 /// Cleans files (no original dates, location, tags or comments) and adds them to Photos dated now,
 /// so they show up at the end of the library.
 enum Saver {
@@ -115,11 +131,11 @@ enum Saver {
 
     /// Adds a whole post at once: either everything lands in Photos or nothing does.
     static func add(_ files: [(url: URL, isVideo: Bool)]) async throws {
-        let now = Date()
+        let dates = SaveDates.next(files.count)
         try await PHPhotoLibrary.shared().performChanges {
             for (n, file) in files.enumerated() {
                 let request = PHAssetCreationRequest.forAsset()
-                request.creationDate = now.addingTimeInterval(Double(n))   // keeps carousels in order
+                request.creationDate = dates[n]   // counts for the place in the library, whatever the file says
                 let options = PHAssetResourceCreationOptions()
                 options.shouldMoveFile = true
                 request.addResource(with: file.isVideo ? .video : .photo, fileURL: file.url, options: options)

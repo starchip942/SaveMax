@@ -1,9 +1,8 @@
 import Foundation
 import VideoToolbox
-import WebKit
 
-/// Instagram posts, reels and carousels. Public posts work without signing in; if Instagram
-/// refuses, signing in once inside the app (gear button) makes it use your own session.
+/// Instagram posts, reels and carousels. Public posts are read as a visitor. For posts visitors
+/// can't see, such as those of private accounts you follow, sign in once inside the app.
 /// Either way the best stream comes from the DASH list, the same one Instagram's player uses.
 enum Instagram {
     static let appID = "936619743392459"
@@ -15,15 +14,15 @@ enum Instagram {
         if found == nil, let page = try? await Net.page(link, headers: ["User-Agent": Net.desktopUA]) {
             found = capture(pattern, page.url.path)   // instagram.com/share/… links lead to the real one
         }
-        guard let code = found, let id = mediaID(code) else { throw AppError("Paste a link to an Instagram post or reel") }
+        guard let code = found, let id = mediaID(code) else { throw AppError("Paste a link to an Instagram post or reel. For a whole profile, use Bulk download.") }
 
-        let cookies = await InstagramLogin.cookies()
         let visitor = Method(name: "Instagram (without signing in)") { try await asVisitor(id, code, quality) }
         let page = Method(name: "Instagram post page") { try await fromPage(code, quality) }
         // Instagram's ready-made file has a lower bitrate; only for when joining picture and sound fails
         let ready = Method(name: "Instagram (ready-made file)") { try await asVisitor(id, code, quality, ready: true) }
-        guard cookies["sessionid"] != nil else { return [visitor, page, ready] }
-        return [Method(name: "Instagram (your account)") { try await fromAPI(id, cookies, quality) }, visitor, page, ready]
+        guard WebLogin.instagram.isSignedIn else { return [visitor, page, ready] }
+        // Visitor first: the files are the same, and your account isn't used more than needed.
+        return [visitor, Method(name: "Instagram (your account)") { try await fromAPI(id, quality) }, page, ready]
     }
 
     /// Shortcode → numeric media ID (Instagram's own base64 alphabet).
@@ -42,12 +41,9 @@ enum Instagram {
 
     // MARK: signed in: the web app's own media API (has the DASH list with the best quality)
 
-    private static func fromAPI(_ id: String, _ cookies: [String: String], _ quality: Quality) async throws -> Extraction {
-        let cookieHeader = cookies.map { "\($0.key)=\($0.value)" }.joined(separator: "; ")
-        let o = try await Net.json(Net.request(URL(string: "https://www.instagram.com/api/v1/media/\(id)/info/")!, headers: [
-            "User-Agent": Net.desktopUA, "X-IG-App-ID": appID, "X-CSRFToken": cookies["csrftoken"] ?? "",
-            "X-Requested-With": "XMLHttpRequest", "Referer": "https://www.instagram.com/", "Cookie": cookieHeader,
-        ]))
+    private static func fromAPI(_ id: String, _ quality: Quality) async throws -> Extraction {
+        let o = try await Net.json(Net.request(URL(string: "https://www.instagram.com/api/v1/media/\(id)/info/")!,
+                                               headers: WebLogin.instagram.headers()))
         guard let media = (o["items"] as? [[String: Any]])?.first else { throw AppError("Instagram sent no post") }
         return try extraction(media, quality)
     }
@@ -93,19 +89,25 @@ enum Instagram {
     // MARK: not signed in: what the website asks for when a visitor opens a post
 
     private static func asVisitor(_ id: String, _ code: String, _ quality: Quality, ready: Bool = false) async throws -> Extraction {
-        let name = "PolarisLoggedOutDesktopWWWPostRootContentQuery"
+        let o = try await visitorQuery("PolarisLoggedOutDesktopWWWPostRootContentQuery", "27130156389949648", ["media_id": id],
+                                       from: "https://www.instagram.com/p/\(code)/")
+        return try visitorPost(o, quality, ready: ready)
+    }
+
+    /// One of the questions Instagram's website asks for someone who isn't signed in.
+    static func visitorQuery(_ name: String, _ number: String, _ variables: [String: Any],
+                             from page: String = "https://www.instagram.com/") async throws -> [String: Any] {
         let lsd = "AVqbxe3J_YA"   // any value works, as long as the form and the header match
-        let o = try await Net.json(Net.postForm("https://www.instagram.com/api/graphql", [
+        return try await Net.json(Net.postForm("https://www.instagram.com/api/graphql", [
             "lsd": lsd, "fb_api_caller_class": "RelayModern", "fb_api_req_friendly_name": name,
-            "server_timestamps": "true", "variables": #"{"media_id":"\#(id)"}"#, "doc_id": "27130156389949648",
+            "server_timestamps": "true", "variables": try jsonText(variables), "doc_id": number,
         ], headers: [
             "User-Agent": Net.desktopUA, "X-IG-App-ID": appID, "X-ASBD-ID": "359341", "X-IG-WWW-Claim": "0",
             "X-FB-LSD": lsd, "X-FB-Friendly-Name": name, "X-Requested-With": "XMLHttpRequest",
-            "Origin": "https://www.instagram.com", "Referer": "https://www.instagram.com/p/\(code)/",
+            "Origin": "https://www.instagram.com", "Referer": page,
             // without these Instagram answers with its start page
             "Sec-Fetch-Site": "same-origin", "Sec-Fetch-Mode": "cors", "Sec-Fetch-Dest": "empty",
         ]))
-        return try visitorPost(o, quality, ready: ready)
     }
 
     /// The same data, when Instagram puts it in the page itself.
@@ -184,37 +186,5 @@ final class DASH: NSObject, XMLParserDelegate {
             if let c = current, !c.url.isEmpty { reps.append(c) }
             current = nil
         }
-    }
-}
-
-/// You sign in on Instagram's own page inside the app. The session cookies are then kept in the
-/// keychain, shared with the Share button (which can't see the app's web view).
-enum InstagramLogin {
-    static let service = "instagram-cookies"
-
-    static func cookies() async -> [String: String] {
-        SharedKeychain.read(service).flatMap { try? JSONDecoder().decode([String: String].self, from: $0) } ?? [:]
-    }
-
-    static func isSignedIn() async -> Bool { await cookies()["sessionid"] != nil }
-
-    private static func store(_ dict: [String: String]) {
-        SharedKeychain.write(dict.isEmpty ? nil : try? JSONEncoder().encode(dict), service)
-    }
-
-    /// After signing in: copy Instagram's cookies from the web view into the keychain.
-    @MainActor static func saveFromWebView() async {
-        let all = await WKWebsiteDataStore.default().httpCookieStore.allCookies()
-        var out: [String: String] = [:]
-        for c in all where c.domain == "instagram.com" || c.domain.hasSuffix(".instagram.com") { out[c.name] = c.value }
-        if out["sessionid"] != nil { store(out) }
-    }
-
-    @MainActor static func signOut() async {
-        store([:])
-        let s = WKWebsiteDataStore.default()
-        let types = WKWebsiteDataStore.allWebsiteDataTypes()
-        let records = await s.dataRecords(ofTypes: types)
-        await s.removeData(ofTypes: types, for: records.filter { $0.displayName.contains("instagram") })
     }
 }

@@ -37,8 +37,9 @@ enum Pipeline {
             }
         }
         var message = "Couldn't get this post. It may be private or deleted.\n" + skipped.joined(separator: "\n")
-        if platform == .instagram, await !InstagramLogin.isSignedIn() {
-            message = "Instagram didn't share this post. Tap the gear, sign in to Instagram, then try again.\n"
+        if let login = WebLogin.of(platform), !login.isSignedIn {
+            let site = platform.rawValue
+            message = "\(site) didn't show this post. If it's from a private account you follow, sign in to \(site) in SaveMax, then try again.\n"
                 + skipped.joined(separator: "\n")
         }
         throw AppError(message)

@@ -8,7 +8,15 @@ Every site has several methods, tried best first. If one fails, also halfway thr
 - **TikTok:** the file the creator uploaded, from before TikTok's compression. TikTok doesn't give it out, but [TikWM](https://www.tikwm.com) does (`/api/video/task/submit`, then `/task/result`). MusicallyDown's and TikVid's HD buttons lead to the same file on the same server (`v16.tokcdn.com/…_original.mp4`), so TikWM is asked directly and those two are backups. Then TikWM's normal HD version (TikTok's own compressed one, up to 1080p60), TikTok's website, and the Cloudflare helper `asafa`. All three "original" methods depend on TikWM's server; if it's down, TikTok's compressed versions are what's left.
 - **YouTube:** picture and sound are downloaded separately and joined without re-encoding. Four of YouTube's own players are asked. For 4K the Vision Pro player comes first; YouTube cuts off about a third of its visits after 1 MB, so the end of the file is checked and it gets three tries. The Producer app player stops at 1080p60 but worked every time, so it's next, and first when 1080p is enough. A fresh visitor number is sent with each, otherwise YouTube answers "confirm you're not a bot". Above 1080p YouTube only has AV1 and VP9, so 4K needs an iPhone that plays AV1 (15 Pro and newer).
 - **X:** X's own visitor access, then FxTwitter, then vxTwitter. X never gives out the uploaded file; its largest MP4 is the best there is.
-- **Instagram:** your account if you signed in (gear button), then what the website shows visitors. Both give the DASH list with the best stream. The uploaded file isn't available.
+- **Instagram:** what the website shows visitors, then your account if you signed in. Both give the DASH list with the best stream. The uploaded file isn't available.
+
+**Tabs.** *Video*: one link, saved as soon as it's pasted. *Bulk*: pick a site, fill in several links and tap Save. For TikTok and Instagram a field can also be a username or profile link, which saves the whole profile (or the newest 10, 30 or 100). While Bulk is open, copied links land in its fields instead of being saved at once. Posts saved from a profile are remembered and skipped next time; Settings can forget them. Keep the app open during a long run.
+
+**Profile lists.** TikTok: `/api/creator/item_list/`, walked back by date. Instagram: the visitor queries `PolarisLoggedOutDesktopWWWProfilePostsTabContentQuery` and its `_connection` for the next pages. With an account it's `PolarisProfilePostsTabContentQuery_connection`; the app looks up a new number for that one by itself if Instagram changes it.
+
+**Signing in** (Instagram and TikTok) is only for private accounts you follow. You sign in on the site's own page; the session is kept in the keychain and only sent to that site, never to TikWM or the other services. Those can't see private posts, so private TikToks come from TikTok itself, in the best version its website has, not the original upload.
+
+**Order in Photos.** Metadata is stripped and every item gets the moment of saving as its date, each a little later than the one before. Profiles are saved oldest first, so the newest post ends up last. X's GIFs are MP4 videos on X's side and are saved as that, without losing quality.
 
 When a site stops working, yt-dlp's source is the place to look for new values (`youtube/_base.py`, `instagram.py`, `twitter.py`).
 

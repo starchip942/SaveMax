@@ -1,8 +1,10 @@
 import Foundation
 import Security
 
-enum Platform: String {
+enum Platform: String, CaseIterable, Identifiable {
     case tiktok = "TikTok", youtube = "YouTube", twitter = "X", instagram = "Instagram"
+
+    var id: String { rawValue }
 
     static func detect(_ url: URL) -> Platform? {
         let host = (url.host ?? "").lowercased()
@@ -188,7 +190,8 @@ enum Net {
 
     /// A page's text, where it ended up after redirects, and the cookies it set.
     static func page(_ url: URL, headers: [String: String]) async throws -> (html: String, url: URL, cookies: [String: String]) {
-        let (data, response) = try await session.data(for: request(url, headers: headers))
+        let (data, response) = try await session.data(for: request(url, headers: headers),
+                                                      delegate: headers["Cookie"] == nil ? nil : NoRedirect())
         guard let h = response as? HTTPURLResponse, (200..<300).contains(h.statusCode) else {
             throw AppError("\(url.host ?? "The server") said \((response as? HTTPURLResponse)?.statusCode ?? 0)")
         }
@@ -206,6 +209,10 @@ enum Net {
         }
         return object
     }
+}
+
+func jsonText(_ object: Any) throws -> String {
+    String(decoding: try JSONSerialization.data(withJSONObject: object), as: UTF8.self)
 }
 
 /// JSON numbers sometimes arrive as text.
