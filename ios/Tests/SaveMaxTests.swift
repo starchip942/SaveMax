@@ -132,8 +132,8 @@ final class SaveMaxTests: XCTestCase {
             shot("settings")
             app.buttons["Sign in to \(site)"].tap()
             XCTAssertTrue(app.webViews.firstMatch.waitForExistence(timeout: 20), "\(site): no sign-in page")
-            let button = app.webViews.buttons.firstMatch
-            let loaded = button.waitForExistence(timeout: 60)
+            let words = app.webViews.staticTexts.firstMatch   // TikTok's buttons don't always count as buttons
+            let loaded = words.waitForExistence(timeout: 60)
             Thread.sleep(forTimeInterval: 5)
             shot("sign-in-\(site)")
             // Instagram answers GitHub's Macs with an empty page, in Safari too.
