@@ -15,8 +15,6 @@ final class BulkModel: ObservableObject {
         let id = UUID()
         let link: URL
         let platform: Platform
-        /// Set for posts that came from a profile; those are skipped the next time.
-        let profileKey: String?
         var state: State = .waiting
         var detail = "Waiting…"
         var method: String? = nil
@@ -41,13 +39,15 @@ final class BulkModel: ObservableObject {
     private var work: Task<Void, Never>?
     private var profileFailed = false
 
+    init() { restore() }
+
     var isRunning: Bool { work != nil }
     var done: Int { items.filter { $0.state == .done }.count }
     var failed: Int { items.filter { $0.state == .failed }.count }
 
     // MARK: the fields
 
-    var fields: [Line] { lines[platform] ?? [first] }
+    var fields: [Line] { lines[platform].flatMap { $0.isEmpty ? nil : $0 } ?? [first] }
     private let first = Line()
 
     var input: BulkInput.Parsed { BulkInput.parse(fields.map(\.text).joined(separator: "\n"), platform) }
@@ -57,6 +57,7 @@ final class BulkModel: ObservableObject {
         guard let i = all.firstIndex(where: { $0.id == id }), all[i].text != text else { return }
         all[i].text = text
         lines[platform] = all
+        remember()
     }
 
     /// Adds an empty field and returns it, so the cursor can go there. An empty one at the end is used again.
@@ -70,9 +71,8 @@ final class BulkModel: ObservableObject {
     func remove(_ id: UUID) {
         let rest = fields.filter { $0.id != id }
         lines[platform] = rest.isEmpty ? nil : rest
+        remember()
     }
-
-    func clear() { lines[platform] = nil }
 
     /// Pasted text gets a field per link, on the page of the site it belongs to.
     func add(_ pasted: String) {
@@ -81,23 +81,52 @@ final class BulkModel: ObservableObject {
         let new = BulkInput.pieces(pasted).filter { !present.contains($0) }.map { Line(text: $0) }
         guard !new.isEmpty else { return }
         lines[platform] = fields.filter { !$0.isEmpty } + new
+        remember()
+    }
+
+    // MARK: surviving a restart of the app
+
+    private struct Stored: Codable {
+        var fields: [String: [String]]
+        var waiting: [[String]]   // site, link
+    }
+
+    private func remember() {
+        let fields = lines.map { ($0.key.rawValue, $0.value.filter { !$0.isEmpty }.map(\.text)) }.filter { !$0.1.isEmpty }
+        let waiting = items.filter { $0.state != .done }.map { [$0.platform.rawValue, $0.link.absoluteString] }
+        let all = Stored(fields: Dictionary(uniqueKeysWithValues: fields), waiting: waiting)
+        UserDefaults.standard.set(try? JSONEncoder().encode(all), forKey: "bulk")
+    }
+
+    private func restore() {
+        guard let data = UserDefaults.standard.data(forKey: "bulk"), let old = try? JSONDecoder().decode(Stored.self, from: data) else { return }
+        for (site, texts) in old.fields {
+            if let site = Platform(rawValue: site) { lines[site] = texts.map { Line(text: $0) } }
+        }
+        items = old.waiting.compactMap { pair in
+            guard pair.count == 2, let site = Platform(rawValue: pair[0]), let link = URL(string: pair[1]) else { return nil }
+            return Item(link: link, platform: site, detail: "Not saved yet")
+        }
+        if let site = items.first?.platform ?? lines.keys.first { platform = site }
     }
 
     // MARK: running
 
     func saveAll(_ quality: Quality) {
-        let entries = input.entries, platform = platform, limit = limit, before = lines[platform]
+        let entries = input.entries, platform = platform, limit = limit, before = fields
         guard !isRunning, !entries.isEmpty else { return }
         items = []
         notes = []
         profileFailed = false
         start {
             await self.list(entries, platform, limit)
+            self.remember()
             if !Task.isCancelled { await self.saveWaiting(quality) }
-            // The fields are emptied once everything is in. Links added meanwhile stay.
-            if !Task.isCancelled && self.items.allSatisfy({ $0.state == .done }) && !self.profileFailed && self.lines[platform] == before {
-                self.lines[platform] = nil
+            // Links leave their field as soon as they're saved, profiles once everything is in. What was added meanwhile stays.
+            if !Task.isCancelled && self.items.allSatisfy({ $0.state == .done }) && !self.profileFailed {
+                self.lines[platform] = self.lines[platform]?.filter { !before.contains($0) }
             }
+            self.remember()
         }
     }
 
@@ -119,11 +148,11 @@ final class BulkModel: ObservableObject {
     private func start(_ job: @escaping @MainActor () async -> Void) {
         status = "Starting…"
         work = Task {
-            UIApplication.shared.isIdleTimerDisabled = true   // iOS pauses downloads once the screen locks
+            KeepAwake.begin()
             let background = BackgroundTime()
             await job()
             background.end()
-            UIApplication.shared.isIdleTimerDisabled = false
+            KeepAwake.end()
             status = nil
             progress = nil
             work = nil
@@ -141,18 +170,27 @@ final class BulkModel: ObservableObject {
             switch entry {
             case .post(let link):
                 // The same post under another kind of link, or from a profile above.
-                if let id = Links.postID(link, platform), items.contains(where: { Links.postID($0.link, platform) == id }) { continue }
-                items.append(Item(link: link, platform: platform, profileKey: nil))
+                if let id = Links.postID(link, platform), items.contains(where: { Links.postID($0.link, platform) == id }) {
+                    emptyField(of: link, platform)
+                    continue
+                }
+                items.append(Item(link: link, platform: platform))
             case .profile(let name):
                 status = "Looking up @\(name)…"
                 do {
-                    let posts = try await Profiles.posts(of: name, on: platform, limit: limit.count) { [weak self] count in
+                    let found = try await Profiles.posts(of: name, on: platform, limit: limit.count) { [weak self] count in
                         self?.status = "@\(name): \(count) posts found…"
                     }
-                    let fresh = posts.filter { !SavedPosts.contains(SavedPosts.key(platform, $0.id)) }
+                    let posts = found.posts
+                    if let reason = found.missing {
+                        notes.append("@\(name): only \(posts.count) posts could be listed, older ones are missing (\(reason)). Save again later for the rest.")
+                        profileFailed = true
+                    }
+                    SavedPosts.add(SharedSaves.take())
+                    let fresh = posts.filter { !SavedPosts.contains(Pipeline.key(platform, $0.id)) }
                     if fresh.count < posts.count { notes.append("@\(name): \(posts.count - fresh.count) of \(posts.count) posts were saved before, so they're skipped.") }
                     let present = Set(items.compactMap { Links.postID($0.link, platform) })
-                    items += fresh.reversed().filter { !present.contains($0.id) }.map { Item(link: $0.link, platform: platform, profileKey: SavedPosts.key(platform, $0.id)) }
+                    items += fresh.reversed().filter { !present.contains($0.id) }.map { Item(link: $0.link, platform: platform) }
                 } catch {
                     if Task.isCancelled { return }
                     notes.append("@\(name): \(error.localizedDescription)")
@@ -160,6 +198,19 @@ final class BulkModel: ObservableObject {
                 }
             }
         }
+    }
+
+    /// So that tapping Save again after a stop or a failure doesn't save the link twice.
+    private func emptyField(of link: URL, _ platform: Platform) {
+        lines[platform] = lines[platform]?.filter { BulkInput.parse($0.text, platform).entries != [.post(link)] }
+    }
+
+    /// Empties the list of what was done.
+    func clearItems() {
+        guard !isRunning else { return }
+        items = []
+        notes = []
+        remember()
     }
 
     private func saveWaiting(_ quality: Quality) async {
@@ -175,7 +226,8 @@ final class BulkModel: ObservableObject {
                     self?.items[i].detail = text
                     self?.progress = progress
                 }
-                if let key = item.profileKey { SavedPosts.add(key) }
+                if let post = result.post { SavedPosts.add([post]) }
+                emptyField(of: item.link, item.platform)
                 items[i].state = .done
                 items[i].detail = result.summary
                 items[i].method = result.method
@@ -189,7 +241,12 @@ final class BulkModel: ObservableObject {
                 items[i].state = .failed
                 items[i].detail = error.localizedDescription
                 failuresInARow += 1
+                if error is StorageFull {
+                    notes.append(error.localizedDescription)
+                    return
+                }
             }
+            remember()
             progress = nil
             if failuresInARow == 5 {
                 notes.append("Stopped after 5 failures in a row. \(item.platform.rawValue) may want a break; try again in a few minutes.")
@@ -201,15 +258,23 @@ final class BulkModel: ObservableObject {
     }
 }
 
-/// Posts saved from a profile, so doing the same profile again only gets what's new. Only used on the main thread.
+/// The screen stays on while anything is being saved: iOS pauses downloads once it locks.
+@MainActor
+enum KeepAwake {
+    private static var users = 0
+    static func begin() { users += 1; UIApplication.shared.isIdleTimerDisabled = true }
+    static func end() { users -= 1; UIApplication.shared.isIdleTimerDisabled = users > 0 }
+}
+
+/// Every post saved so far, so a profile only gets what's new. Only used on the main thread.
 enum SavedPosts {
     private static let key = "savedProfilePosts"
     private static var known = Set(UserDefaults.standard.stringArray(forKey: key) ?? [])
 
-    static func key(_ platform: Platform, _ id: String) -> String { "\(platform.rawValue):\(id)" }
     static func contains(_ post: String) -> Bool { known.contains(post) }
-    static func add(_ post: String) {
-        known.insert(post)
+    static func add(_ posts: [String]) {
+        guard !posts.allSatisfy(known.contains) else { return }
+        known.formUnion(posts)
         UserDefaults.standard.set(Array(known), forKey: key)
     }
     static var count: Int { known.count }

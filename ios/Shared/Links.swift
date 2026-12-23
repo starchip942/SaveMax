@@ -29,7 +29,7 @@ enum Links {
             return capture(#"/(?:video|photo|v|embed|embed/v\d|player/v\d)/(\d{8,})"#, path)
                 ?? query("item_id", "share_item_id").flatMap { capture(#"^(\d{8,})$"#, $0) }
         case .instagram:
-            return isShare(url) ? nil : capture(#"/(?:p|reel|reels|tv)/([A-Za-z0-9_-]{5,})"#, path)
+            return isShare(url) ? nil : capture(#"/(?:p|reel|reels|tv)/(?!audio/)([A-Za-z0-9_-]{5,})"#, path)
         case .twitter:
             return capture(#"/status(?:es)?/(\d+)"#, path) ?? capture(#"/i/(?:videos/tweet|videos|cards/tfw/v1)/(\d+)"#, path)
                 ?? query("post_id").flatMap { capture(#"^(\d+)$"#, $0) }

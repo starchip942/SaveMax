@@ -21,6 +21,7 @@ enum Downloader {
                 return
             } catch {
                 try Task.checkCancellation()
+                if StorageFull.isReason(for: error) { throw error }
                 lastError = error
             }
         }
@@ -51,8 +52,8 @@ enum Downloader {
                     let base = start
                     let tmp = try await FileDownload { done, _ in progress(base + done, size) }
                         .run(Net.request(address, headers: headers))
+                    defer { try? FileManager.default.removeItem(at: tmp) }
                     let data = try Data(contentsOf: tmp)
-                    try? FileManager.default.removeItem(at: tmp)
                     guard !data.isEmpty else { throw AppError("YouTube sent an empty piece") }
                     guard Int64(data.count) <= end - start + 1 else { throw AppError("YouTube sent the wrong piece") }
                     try handle.write(contentsOf: data)
@@ -60,7 +61,7 @@ enum Downloader {
                     break
                 } catch {
                     attempt += 1
-                    if attempt >= 3 || Task.isCancelled { throw error }
+                    if attempt >= 3 || Task.isCancelled || StorageFull.isReason(for: error) { throw error }
                     try await Task.sleep(nanoseconds: 1_000_000_000)
                 }
             }

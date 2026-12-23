@@ -93,26 +93,35 @@ enum Quality: Int, CaseIterable, Identifiable {
 enum SharedKeychain {
     static let group = "C295W4CBW6.com.metesahin.savemax.shared"
 
-    private static func base(_ service: String) -> [CFString: Any] {
-        [kSecClass: kSecClassGenericPassword, kSecAttrService: service, kSecAttrAccessGroup: group]
+    /// The shared group first. Signed under another team the app has no right to it; then the value stays in
+    /// the app's own keychain, which works for the app but not for the Share button.
+    private static func places(_ service: String) -> [[CFString: Any]] {
+        let own: [CFString: Any] = [kSecClass: kSecClassGenericPassword, kSecAttrService: service]
+        return [own.merging([kSecAttrAccessGroup: group]) { a, _ in a }, own]
     }
 
     static func read(_ service: String) -> Data? {
-        var q = base(service)
-        q[kSecReturnData] = true
-        var out: CFTypeRef?
-        guard SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess else { return nil }
-        return out as? Data
+        for place in places(service) {
+            var q = place
+            q[kSecReturnData] = true
+            var out: CFTypeRef?
+            if SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess { return out as? Data }
+        }
+        return nil
     }
 
-    /// nil removes the value.
-    static func write(_ data: Data?, _ service: String) {
-        SecItemDelete(base(service) as CFDictionary)
-        guard let data else { return }
-        var add = base(service)
-        add[kSecValueData] = data
-        add[kSecAttrAccessible] = kSecAttrAccessibleAfterFirstUnlock
-        SecItemAdd(add as CFDictionary, nil)
+    /// nil removes the value. Returns whether it was kept.
+    @discardableResult
+    static func write(_ data: Data?, _ service: String) -> Bool {
+        for place in places(service) { SecItemDelete(place as CFDictionary) }
+        guard let data else { return true }
+        for place in places(service) {
+            var add = place
+            add[kSecValueData] = data
+            add[kSecAttrAccessible] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly   // never in a backup
+            if SecItemAdd(add as CFDictionary, nil) == errSecSuccess { return true }
+        }
+        return false
     }
 }
 
@@ -120,6 +129,53 @@ struct AppError: LocalizedError {
     let message: String
     init(_ message: String) { self.message = message }
     var errorDescription: String? { message }
+}
+
+/// The site no longer accepts the saved sign-in.
+struct SignedOut: Error {}
+
+/// Nothing more fits on the phone, so no other method can help.
+struct StorageFull: LocalizedError {
+    var errorDescription: String? { "Your iPhone is full. Free up some space, then try again." }
+
+    static func isReason(for error: Error) -> Bool {
+        let e = error as NSError
+        switch (e.domain, e.code) {
+        case (NSCocoaErrorDomain, 640), (NSPOSIXErrorDomain, 28), ("AVFoundationErrorDomain", -11823): return true
+        default: return (e.userInfo[NSUnderlyingErrorKey] as? Error).map(isReason) ?? false
+        }
+    }
+}
+
+/// How often the app was left. iOS cuts work off then, which says nothing about the method being used.
+@MainActor enum AppLeft { static var times = 0 }
+
+/// Posts saved with the Share button. It can't reach the app's own list, so it leaves a note for the app.
+enum SharedSaves {
+    private static let key = "saved-by-share"
+
+    static func add(_ post: String) {
+        SharedKeychain.write(try? JSONEncoder().encode(Array((read() + [post]).suffix(500))), key)
+    }
+
+    private static func read() -> [String] {
+        SharedKeychain.read(key).flatMap { try? JSONDecoder().decode([String].self, from: $0) } ?? []
+    }
+
+    static func take() -> [String] {
+        let all = read()
+        if !all.isEmpty { SharedKeychain.write(nil, key) }
+        return all
+    }
+}
+
+/// Leftovers of downloads that were cut off because iOS closed the app.
+func removeLeftovers(olderThan age: TimeInterval) {
+    let files = FileManager.default
+    for url in (try? files.contentsOfDirectory(at: files.temporaryDirectory, includingPropertiesForKeys: [.contentModificationDateKey])) ?? [] {
+        let changed = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
+        if Date().timeIntervalSince(changed) > age { try? files.removeItem(at: url) }
+    }
 }
 
 /// First supported link in a piece of text.
@@ -173,10 +229,20 @@ enum Net {
     static func data(_ r: URLRequest) async throws -> Data {
         let signedIn = r.value(forHTTPHeaderField: "Cookie") != nil
         let (data, response) = try await (signedIn ? staying : session).data(for: r)
+        if signedIn { try checkSession(response, data) }
         if let h = response as? HTTPURLResponse, !(200..<300).contains(h.statusCode) {
             throw AppError("\(r.url?.host ?? "The server") said \(h.statusCode)")
         }
         return data
+    }
+
+    /// Sites send you to their sign-in page once they've ended a session.
+    private static func checkSession(_ response: URLResponse, _ body: Data) throws {
+        guard let h = response as? HTTPURLResponse, h.statusCode >= 300 else { return }
+        let place = h.value(forHTTPHeaderField: "Location") ?? ""
+        if h.statusCode == 401 || place.contains("/login") || String(decoding: body.prefix(2000), as: UTF8.self).contains("login_required") {
+            throw SignedOut()
+        }
     }
 
     /// Body for a normal web form.
@@ -194,7 +260,9 @@ enum Net {
 
     /// A page's text, where it ended up after redirects, and the cookies it set.
     static func page(_ url: URL, headers: [String: String]) async throws -> (html: String, url: URL, cookies: [String: String]) {
-        let (data, response) = try await (headers["Cookie"] == nil ? session : staying).data(for: request(url, headers: headers))
+        let signedIn = headers["Cookie"] != nil
+        let (data, response) = try await (signedIn ? staying : session).data(for: request(url, headers: headers))
+        if signedIn { try checkSession(response, data) }
         guard let h = response as? HTTPURLResponse, (200..<300).contains(h.statusCode) else {
             throw AppError("\(url.host ?? "The server") said \((response as? HTTPURLResponse)?.statusCode ?? 0)")
         }

@@ -23,12 +23,14 @@ final class AppModel: ObservableObject {
     var collect: ((String) -> Void)?
     private var onBulkTab: Bool { defaults.string(forKey: "tab") == "bulk" }   // the app remembers the open tab there
     private var running = false
+    private var current: (id: UUID, work: Task<Pipeline.Outcome, Error>)?
     private let defaults = UserDefaults.standard
 
     init() {
         NotificationCenter.default.addObserver(forName: UIPasteboard.changedNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in self?.checkClipboard() }
         }
+        removeLeftovers(olderThan: 0)
         // Links iOS cut off by closing the app get one more try.
         let left = unfinished
         unfinished = [:]
@@ -48,6 +50,11 @@ final class AppModel: ObservableObject {
             guard case .success(let found) = result, found.contains(.probableWebURL) else { return }
             Task { @MainActor in
                 let text = pb.string ?? pb.url?.absoluteString ?? ""
+                let shared = SharedSaves.take()
+                SavedPosts.add(shared)
+                // Copied and also shared: the Share button already saved it.
+                if let link = findLink(in: text), let site = Platform.detect(link), let id = Links.postID(link, site),
+                   shared.contains(Pipeline.key(site, id)) { return }
                 if self.onBulkTab {
                     if findLink(in: text) != nil { self.collect?(text) }
                 } else {
@@ -93,9 +100,18 @@ final class AppModel: ObservableObject {
         Task { await runQueue() }
     }
 
+    func stop(_ job: Job) {
+        if current?.id == job.id {
+            current?.work.cancel()
+        } else {
+            unfinished[job.link.absoluteString] = nil
+            update(job.id) { if $0.state == .waiting { $0.state = .failed; $0.detail = "Stopped" } }
+        }
+    }
+
     /// After signing in: give the posts that failed on that site another go.
     func retryFailed(on platforms: Set<Platform>) {
-        for job in jobs where platforms.contains(job.platform) && job.state == .failed { retry(job) }
+        for job in jobs where platforms.contains(job.platform) && job.state == .failed && job.detail != "Stopped" { retry(job) }
     }
 
     private func runQueue() async {
@@ -116,16 +132,25 @@ final class AppModel: ObservableObject {
         let background = BackgroundTime()
         defer { background.end() }
         defer { unfinished[job.link.absoluteString] = nil }
+        KeepAwake.begin()
+        defer { KeepAwake.end() }
         update(id) { $0.state = .working; $0.detail = "Finding the best quality…"; $0.progress = nil }
-        do {
-            let result = try await Pipeline.run(job.link, platform: job.platform, quality: job.quality) { [weak self] text, progress in
+        let work = Task {
+            try await Pipeline.run(job.link, platform: job.platform, quality: job.quality) { [weak self] text, progress in
                 self?.update(id) { $0.detail = text; $0.progress = progress }
             }
+        }
+        current = (id, work)
+        defer { current = nil }
+        do {
+            let result = try await work.value
+            if let post = result.post { SavedPosts.add([post]) }
             seen.append(job.link.absoluteString)
             update(id) { $0.state = .done; $0.progress = nil; $0.detail = result.summary
                 $0.method = result.method; $0.skipped = result.skipped }
         } catch {
-            update(id) { $0.state = .failed; $0.progress = nil; $0.detail = error.localizedDescription }
+            let message = work.isCancelled ? "Stopped" : error.localizedDescription
+            update(id) { $0.state = .failed; $0.progress = nil; $0.detail = message }
         }
     }
 }

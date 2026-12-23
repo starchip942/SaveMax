@@ -43,8 +43,20 @@ struct WebLogin {
         return h
     }
 
-    private func store(_ dict: [String: String]) {
+    @discardableResult
+    private func store(_ dict: [String: String]) -> Bool {
         SharedKeychain.write(dict.isEmpty ? nil : try? JSONEncoder().encode(dict), service)
+    }
+
+    static let changed = Notification.Name("WebLoginChanged")
+
+    /// Runs a request that uses the account. If the site has ended the session, it's forgotten, so the app offers to sign in again.
+    func using<T>(_ work: () async throws -> T) async throws -> T {
+        do { return try await work() } catch is SignedOut {
+            store([:])
+            NotificationCenter.default.post(name: Self.changed, object: nil)
+            throw AppError("\(platform.rawValue) signed you out. Sign in again.")
+        }
     }
 
     // MARK: the web view
@@ -62,8 +74,12 @@ struct WebLogin {
         guard await hasSession(jar) else { return false }
         var out: [String: String] = [:]
         for c in await jar.allCookies() where isOurs(c) { out[c.name] = c.value }
-        store(out)
-        return true
+        return store(out)
+    }
+
+    /// Before showing the sign-in page: an old session that no longer works would look like a new one.
+    @MainActor func dropOldSession(_ jar: WKHTTPCookieStore) async {
+        for c in await jar.allCookies() where isOurs(c) && c.name == "sessionid" { await jar.deleteCookie(c) }
     }
 
     @MainActor func signOut() async {

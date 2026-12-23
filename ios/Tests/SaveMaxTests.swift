@@ -1,0 +1,105 @@
+import UIKit
+import XCTest
+
+/// Uses the app like a person would, with public posts. What ends up in Photos is checked afterwards by
+/// check_photos.sh, from outside the simulator.
+final class SaveMaxTests: XCTestCase {
+    private let app = XCUIApplication()
+    private let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+
+    override func setUp() { continueAfterFailure = true }
+
+    private func shot(_ name: String) {
+        let a = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        a.name = name
+        a.lifetime = .keepAlways
+        add(a)
+    }
+
+    /// The questions iOS asks: pasting, and adding to Photos.
+    private func allow(for seconds: TimeInterval) {
+        let end = Date().addingTimeInterval(seconds)
+        while Date() < end {
+            for label in ["Allow Paste", "Allow", "OK", "Allow Full Access"] where springboard.buttons[label].exists {
+                springboard.buttons[label].tap()
+            }
+            Thread.sleep(forTimeInterval: 0.5)
+        }
+    }
+
+    private func text(_ words: String) -> XCUIElement {
+        app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", words)).firstMatch
+    }
+
+    private func finish(_ name: String, wait: TimeInterval) {
+        let end = Date().addingTimeInterval(wait)
+        while Date() < end, app.buttons["Stop"].firstMatch.exists { Thread.sleep(forTimeInterval: 1) }
+        shot(name)
+        for t in app.staticTexts.allElementsBoundByIndex.prefix(40) { print("SCREEN \(name): \(t.label)") }
+    }
+
+    /// Copy a link, open the app: it has to save without another tap.
+    private func copyAndOpen(_ link: String, _ name: String) {
+        app.launchArguments = ["-tab", "single"]
+        app.terminate()
+        UIPasteboard.general.string = link
+        app.launch()
+        allow(for: 8)
+        XCTAssertTrue(app.buttons["Stop"].firstMatch.exists || text("saved to Photos").exists || app.buttons["Try again"].exists, "\(name): didn't start by itself")
+        finish(name, wait: 150)
+        XCTAssertTrue(text("saved to Photos").exists, "\(name): not saved")
+    }
+
+    func test1TikTokVideo() { copyAndOpen("https://www.tiktok.com/@nasa/video/7710449624397450509", "tiktok-video") }
+    func test1TikTokPhotos() { copyAndOpen("https://www.tiktok.com/@nasa/photo/7720374260904037646", "tiktok-photos") }
+    func test2XVideo() { copyAndOpen("https://x.com/BrooklynNets/status/1349794411333394432", "x-video") }
+    func test2InstagramReel() { copyAndOpen("https://www.instagram.com/p/DhNwAQdRuW-/", "instagram-video") }
+    func test2InstagramCarousel() { copyAndOpen("https://www.instagram.com/p/DglmiDRjKE5/", "instagram-carousel") }
+    func test2YouTube() { copyAndOpen("https://www.youtube.com/watch?v=jNQXAC9IVRw", "youtube-video") }
+
+    private func bulk(_ site: String, _ entries: [String], newest10: Bool, _ name: String) {
+        app.launchArguments = ["-tab", "bulk"]
+        app.launch()
+        allow(for: 3)
+        app.segmentedControls.buttons[site].tap()
+        for (n, entry) in entries.enumerated() {
+            if n > 0 { app.buttons["Add"].tap() }
+            let field = app.textFields.element(boundBy: n)
+            field.tap()
+            field.typeText(entry)
+        }
+        app.swipeUp()
+        if newest10 {
+            app.buttons.containing(NSPredicate(format: "label CONTAINS 'From each profile'")).firstMatch.tap()
+            app.buttons["Newest 10"].firstMatch.tap()
+        }
+        shot(name + "-filled")
+        app.buttons.containing(NSPredicate(format: "label BEGINSWITH 'Save '")).firstMatch.tap()
+        allow(for: 5)
+        shot(name + "-running")
+        finish(name, wait: 420)
+        XCTAssertTrue(text("\(newest10 ? 10 : entries.count) of \(newest10 ? 10 : entries.count) saved").exists, "\(name): not everything was saved")
+    }
+
+    func test3BulkTikTokProfile() { bulk("TikTok", ["nasa"], newest10: true, "bulk-tiktok") }
+    func test3BulkInstagramProfile() { bulk("Instagram", ["nasawebb"], newest10: true, "bulk-instagram") }
+    func test3BulkX() {
+        bulk("X", ["https://x.com/BrooklynNets/status/1349794411333394432", "https://x.com/historyinmemes/status/1790637656616943991"], newest10: false, "bulk-x")
+    }
+
+    func test4SettingsAndSignIn() {
+        app.launchArguments = ["-tab", "single"]
+        for site in ["Instagram", "TikTok"] {
+            app.terminate()
+            app.launch()
+            allow(for: 3)
+            app.navigationBars.buttons.element(boundBy: app.navigationBars.buttons.count - 1).tap()
+            XCTAssertTrue(app.buttons["Sign in to \(site)"].waitForExistence(timeout: 5))
+            shot("settings")
+            app.buttons["Sign in to \(site)"].tap()
+            XCTAssertTrue(app.webViews.firstMatch.waitForExistence(timeout: 20), "\(site): no sign-in page")
+            Thread.sleep(forTimeInterval: 12)
+            shot("sign-in-\(site)")
+        }
+    }
+}

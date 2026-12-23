@@ -3,7 +3,8 @@ import VideoToolbox
 
 /// Instagram posts, reels and carousels. Public posts are read as a visitor. For posts visitors
 /// can't see, such as those of private accounts you follow, sign in once inside the app.
-/// Either way the best stream comes from the DASH list, the same one Instagram's player uses.
+/// Either way the best stream comes from the DASH list, the same one Instagram's player uses. Requests say
+/// they're Safari: Chrome gets VP9, which Photos can't play. In H.264 Instagram stops at 720p for many videos.
 enum Instagram {
     static let appID = "936619743392459"
     static let headersCDN = ["User-Agent": Net.desktopUA, "Referer": "https://www.instagram.com/"]
@@ -17,7 +18,8 @@ enum Instagram {
         let ready = Method(name: "Instagram (ready-made file)") { try await asVisitor(id, code, quality, ready: true) }
         guard WebLogin.instagram.isSignedIn else { return [visitor, page, ready] }
         // Visitor first: the files are the same, and your account isn't used more than needed.
-        return [visitor, Method(name: "Instagram (your account)") { try await fromAPI(id, quality) }, page, ready]
+        return [visitor, Method(name: "Instagram (your account)") { try await fromAPI(id, quality) }, page, ready,
+                Method(name: "Instagram (your account, ready-made file)") { try await fromAPI(id, quality, ready: true) }]
     }
 
     /// Shortcode → numeric media ID (Instagram's own base64 alphabet).
@@ -36,11 +38,13 @@ enum Instagram {
 
     // MARK: signed in: the web app's own media API (has the DASH list with the best quality)
 
-    private static func fromAPI(_ id: String, _ quality: Quality) async throws -> Extraction {
-        let o = try await Net.json(Net.request(URL(string: "https://www.instagram.com/api/v1/media/\(id)/info/")!,
-                                               headers: WebLogin.instagram.headers()))
+    private static func fromAPI(_ id: String, _ quality: Quality, ready: Bool = false) async throws -> Extraction {
+        let o = try await WebLogin.instagram.using {
+            try await Net.json(Net.request(URL(string: "https://www.instagram.com/api/v1/media/\(id)/info/")!,
+                                           headers: WebLogin.instagram.headers()))
+        }
         guard let media = (o["items"] as? [[String: Any]])?.first else { throw AppError("Instagram sent no post") }
-        return try extraction(media, quality)
+        return try extraction(media, quality, ready: ready)
     }
 
     /// Signed in or not, Instagram describes a post the same way.
@@ -56,15 +60,16 @@ enum Instagram {
     private static func item(_ m: [String: Any], _ quality: Quality, _ ready: Bool) -> MediaItem? {
         func lines(_ v: [String: Any]) -> Int { min(intValue(v["width"]), intValue(v["height"])) }
         let versions = quality.allowed((m["video_versions"] as? [[String: Any]]) ?? [], lines: lines)
-        let single = remote(versions)
+        let single = remote(versions, smaller: ready)
         let manifest = m["video_dash_manifest"] as? String
         guard single != nil || manifest != nil || intValue(m["media_type"]) == 2 else {
-            return remote(((m["image_versions2"] as? [String: Any])?["candidates"] as? [[String: Any]]) ?? []).map { .photo($0) }
+            return remote(((m["image_versions2"] as? [String: Any])?["candidates"] as? [[String: Any]]) ?? [], smaller: ready).map { .photo($0) }
         }
 
         // From here it's a video, so its cover picture is never an answer.
-        guard !ready, let manifest, let dash = DASH.best(manifest, quality),
-              dash.lines >= versions.map(lines).max() ?? 0 else { return single.map { .video($0) } }
+        guard !ready, let manifest else { return single.map { .video($0) } }
+        guard let dash = DASH.best(manifest, quality) else { return nil }   // the ready-made file has its own turn, under its own name
+        guard dash.lines >= versions.map(lines).max() ?? 0 else { return single.map { .video($0) } }
         let video = RemoteFile(urls: [dash.video], headers: headersCDN)
         if let audio = dash.audio { return .split(video: video, audio: RemoteFile(urls: [audio], headers: headersCDN)) }
         // no sound in the list: fine for silent posts, otherwise the single file has it
@@ -72,10 +77,13 @@ enum Instagram {
         return .video(video)
     }
 
-    /// Largest first. Without sizes Instagram's own order stays, which is also best first.
-    private static func remote(_ list: [[String: Any]]) -> RemoteFile? {
-        let urls = list.enumerated().sorted { (pixels($0.element), -$0.offset) > (pixels($1.element), -$1.offset) }
-            .compactMap { ($0.element["url"] as? String).flatMap(webURL) }
+    /// Largest first. Without sizes Instagram's own order stays, which is also best first. The smaller ones
+    /// only come along when asked for.
+    private static func remote(_ list: [[String: Any]], smaller: Bool) -> RemoteFile? {
+        let sorted = list.enumerated().sorted { (pixels($0.element), -$0.offset) > (pixels($1.element), -$1.offset) }.map(\.element)
+        let most = sorted.first.map(pixels) ?? 0
+        let urls = (smaller ? sorted : most == 0 ? Array(sorted.prefix(1)) : sorted.filter { pixels($0) == most })
+            .compactMap { ($0["url"] as? String).flatMap(webURL) }
         return urls.isEmpty ? nil : RemoteFile(urls: urls, headers: headersCDN)
     }
 
@@ -97,7 +105,7 @@ enum Instagram {
             "lsd": lsd, "fb_api_caller_class": "RelayModern", "fb_api_req_friendly_name": name,
             "server_timestamps": "true", "variables": try jsonText(variables), "doc_id": number,
         ], headers: [
-            "User-Agent": Net.desktopUA, "X-IG-App-ID": appID, "X-ASBD-ID": "359341", "X-IG-WWW-Claim": "0",
+            "User-Agent": WebLogin.userAgent, "X-IG-App-ID": appID, "X-ASBD-ID": "359341", "X-IG-WWW-Claim": "0",
             "X-FB-LSD": lsd, "X-FB-Friendly-Name": name, "X-Requested-With": "XMLHttpRequest",
             "Origin": "https://www.instagram.com", "Referer": page,
             // without these Instagram answers with its start page
@@ -109,7 +117,7 @@ enum Instagram {
     private static func fromPage(_ code: String, _ quality: Quality) async throws -> Extraction {
         let page = try await Net.page(URL(string: "https://www.instagram.com/p/\(code)/")!,
                                       headers: [
-            "User-Agent": Net.desktopUA, "Accept-Language": "en-US,en;q=0.9", "Accept": "text/html,application/xhtml+xml",
+            "User-Agent": WebLogin.userAgent, "Accept-Language": "en-US,en;q=0.9", "Accept": "text/html,application/xhtml+xml",
             "Sec-Fetch-Site": "none", "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document", "Upgrade-Insecure-Requests": "1",
         ])
         if page.url.path.hasPrefix("/accounts/login") { throw AppError("Instagram asks to sign in") }

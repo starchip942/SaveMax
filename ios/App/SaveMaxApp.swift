@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 @main
 struct SaveMaxApp: App {
@@ -23,14 +24,18 @@ struct SaveMaxApp: App {
             .sheet(item: $accounts.signingIn) { platform in
                 if let login = WebLogin.of(platform) { SignInSheet(login: login) }
             }
+            .alert("Not signed in", isPresented: Binding(get: { accounts.problem != nil }, set: { if !$0 { accounts.problem = nil } })) {
+                Button("OK") {}
+            } message: { Text(accounts.problem ?? "") }
             .environmentObject(model)
             .environmentObject(bulk)
             .environmentObject(accounts)
             .onAppear { model.collect = { bulk.add($0) } }
             .onChange(of: accounts.signedIn) { before, now in model.retryFailed(on: now.subtracting(before)) }
         }
-        .onChange(of: phase) { _, now in
+        .onChange(of: phase, initial: true) { _, now in
             if now == .active { model.checkClipboard() }
+            if now == .background { AppLeft.times += 1 }
         }
     }
 }
@@ -48,12 +53,7 @@ struct ContentView: View {
                         Text("Copy a TikTok, YouTube, X or Instagram link, then open SaveMax, or tap Share → SaveMax in the app. It saves to Photos by itself, in the quality picked here.")
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
-                        PasteButton(payloadType: String.self) { strings in
-                            Task { @MainActor in
-                                for s in strings { model.submit(s) }
-                            }
-                        }
-                        .buttonBorderShape(.capsule)
+                        PasteLinks { model.submit($0) }
                     }
                     .padding(.vertical, 4)
                     Picker("Quality", selection: $model.quality) {
@@ -65,6 +65,7 @@ struct ContentView: View {
                     Section("Downloads") {
                         ForEach(model.jobs) { job in
                             JobRow(job: job)
+                            if job.state == .working || job.state == .waiting { Button("Stop", role: .destructive) { model.stop(job) } }
                             if job.state == .failed, WebLogin.of(job.platform) != nil, !accounts.signedIn.contains(job.platform) {
                                 SignInButton(platform: job.platform)
                             }
@@ -86,6 +87,28 @@ struct ContentView: View {
             }
             .sheet(isPresented: $showSettings) { SettingsView() }
         }
+    }
+}
+
+/// iOS's own Paste button, for text as well as for bare links (some apps copy only those).
+struct PasteLinks: View {
+    let action: (String) -> Void
+
+    var body: some View {
+        PasteButton(supportedContentTypes: [.url, .plainText]) { providers in
+            Task { @MainActor in
+                for p in providers {
+                    // Text first: it can hold more than one link.
+                    if let s = await load(p, String.self) { action(s) } else if let u = await load(p, URL.self) { action(u.absoluteString) }
+                }
+            }
+        }
+        .buttonBorderShape(.capsule)
+    }
+
+    private func load<T: _ObjectiveCBridgeable>(_ p: NSItemProvider, _ type: T.Type) async -> T? where T._ObjectiveCType: NSItemProviderReading {
+        guard p.canLoadObject(ofClass: type) else { return nil }
+        return await withCheckedContinuation { c in _ = p.loadObject(ofClass: type) { value, _ in c.resume(returning: value) } }
     }
 }
 
@@ -162,13 +185,13 @@ struct SettingsView: View {
                 }
 
                 Section {
-                    Button("Forget saved profile posts (\(savedCount))", role: .destructive) {
+                    Button("Forget saved posts (\(savedCount))", role: .destructive) {
                         SavedPosts.forget()
                         savedCount = 0
                     }
                     .disabled(savedCount == 0)
                 } footer: {
-                    Text("Bulk download skips profile posts it saved before. This makes it save them again.")
+                    Text("Downloading a profile skips the posts you saved before. This makes it save them again.")
                 }
             }
             .navigationTitle("Settings")

@@ -8,12 +8,18 @@ enum Pipeline {
         let summary: String     // "Video saved to Photos · 1080p60 H.265 · 19.4 MB"
         let method: String      // "TikWM original upload"
         let skipped: [String]   // better methods that didn't work, with the reason
+        let post: String?       // "TikTok:7710449624397450509", to recognise it later
     }
 
     private struct Ready { let file: URL, isVideo: Bool }
 
-    static func run(_ link: URL, platform: Platform, quality: Quality, status: @escaping Status) async throws -> Outcome {
+    /// What a post is remembered by, however its link was written.
+    static func key(_ platform: Platform, _ id: String) -> String { "\(platform.rawValue):\(id)" }
+
+    static func run(_ given: URL, platform: Platform, quality: Quality, status: @escaping Status) async throws -> Outcome {
         try await Saver.ensureAccess()
+        let link = (try? await Links.resolved(given, platform)) ?? given
+        let post = Links.postID(link, platform).map { key(platform, $0) }
         let methods: [Method]
         switch platform {
         case .tiktok: methods = try await TikTok.methods(link, quality)
@@ -26,20 +32,31 @@ enum Pipeline {
         var skipped: [String] = []
         for (n, method) in methods.enumerated() {
             if n > 0 { await status("Trying \(method.name)…", nil) }
-            do {
-                let files = try await prepare(withTimeout(45) { try await method.find() }, status: status)
-                return try await save(files, method: method.name, skipped: skipped)
-            } catch let error as SaveError {
-                throw error.reason
-            } catch {
-                try Task.checkCancellation()
-                skipped.append("\(method.name): \(error.localizedDescription)")
+            var tries = 0
+            while true {
+                let leftBefore = await AppLeft.times
+                tries += 1
+                do {
+                    let files = try await prepare(withTimeout(45) { try await method.find() }, status: status)
+                    return try await save(files, method: method.name, skipped: skipped, post: post)
+                } catch let error as SaveError {
+                    throw error.reason
+                } catch {
+                    try Task.checkCancellation()
+                    if StorageFull.isReason(for: error) { throw StorageFull() }
+                    // iOS stopped the download because the app was left. The method itself is fine, so it isn't
+                    // given up for one with less quality.
+                    if await AppLeft.times != leftBefore, tries < 3 { continue }
+                    skipped.append("\(method.name): \(error.localizedDescription)")
+                    break
+                }
             }
         }
         var message = "Couldn't get this post. It may be private or deleted.\n" + skipped.joined(separator: "\n")
-        if let login = WebLogin.of(platform), !login.isSignedIn {
+        if let login = WebLogin.of(platform) {
             let site = platform.rawValue
-            message = "\(site) didn't show this post. If it's from a private account you follow, sign in to \(site) in SaveMax, then try again.\n"
+            message = (login.isSignedIn ? "\(site) didn't show this post, also not to your account. It may be deleted, or from someone you don't follow.\n"
+                : "\(site) didn't show this post. If it's from a private account you follow, sign in to \(site) in SaveMax, then try again.\n")
                 + skipped.joined(separator: "\n")
         }
         throw AppError(message)
@@ -48,7 +65,7 @@ enum Pipeline {
     /// Photos can't be written to at all: another download method won't help.
     private struct SaveError: Error { let reason: Error }
 
-    private static func save(_ files: [Ready], method: String, skipped: [String]) async throws -> Outcome {
+    private static func save(_ files: [Ready], method: String, skipped: [String], post: String?) async throws -> Outcome {
         defer { files.forEach { try? FileManager.default.removeItem(at: $0.file) } }
         let info = files.count == 1 ? await Saver.describe(files[0].file, isVideo: files[0].isVideo) : ""
         try Task.checkCancellation()
@@ -58,7 +75,7 @@ enum Pipeline {
             throw error
         }
         let what = files.count > 1 ? "\(files.count) items" : (files[0].isVideo ? "Video" : "Photo")
-        return Outcome(summary: "\(what) saved to Photos" + (info.isEmpty ? "" : " · \(info)"), method: method, skipped: skipped)
+        return Outcome(summary: "\(what) saved to Photos" + (info.isEmpty ? "" : " · \(info)"), method: method, skipped: skipped, post: post)
     }
 
     /// Downloads and cleans every item of a post.

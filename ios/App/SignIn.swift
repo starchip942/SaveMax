@@ -8,14 +8,24 @@ final class Accounts: ObservableObject {
     /// The site whose sign-in page is open.
     @Published var signingIn: Platform?
 
-    init() { refresh() }
+    /// Something went wrong with a sign-in that did work on the site.
+    @Published var problem: String?
+    private var watcher: NSObjectProtocol?
+
+    init() {
+        refresh()
+        watcher = NotificationCenter.default.addObserver(forName: WebLogin.changed, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.refresh() }
+        }
+    }
 
     func refresh() { signedIn = Set([WebLogin.instagram, .tiktok].filter(\.isSignedIn).map(\.platform)) }
 
     /// Keeps the session once the site has given one, and closes the page.
     func finish(_ login: WebLogin) async {
-        guard await login.saveFromWebView() else { return }
+        let kept = await login.saveFromWebView()
         signingIn = nil
+        if !kept { problem = "You signed in to \(login.platform.rawValue), but this iPhone couldn't keep the sign-in. Try again." }
         refresh()
     }
 
@@ -60,9 +70,13 @@ private struct SignInPage: UIViewRepresentable {
     func makeUIView(context: Context) -> WKWebView {
         let view = WKWebView(frame: .zero, configuration: WKWebViewConfiguration())
         view.customUserAgent = WebLogin.userAgent
-        view.configuration.websiteDataStore.httpCookieStore.add(context.coordinator)
-        view.load(URLRequest(url: login.page))
-        Task { await context.coordinator.check(view.configuration.websiteDataStore.httpCookieStore) }   // already signed in here
+        view.uiDelegate = context.coordinator
+        let jar = view.configuration.websiteDataStore.httpCookieStore
+        Task {
+            await login.dropOldSession(jar)
+            jar.add(context.coordinator)
+            view.load(URLRequest(url: login.page))
+        }
         return view
     }
 
@@ -74,7 +88,7 @@ private struct SignInPage: UIViewRepresentable {
 
     /// Notices the moment the site hands out a session.
     @MainActor
-    final class Watcher: NSObject, WKHTTPCookieStoreObserver {
+    final class Watcher: NSObject, WKHTTPCookieStoreObserver, WKUIDelegate {
         private let login: WebLogin
         private let onSession: () -> Void
         private var found = false
@@ -83,6 +97,19 @@ private struct SignInPage: UIViewRepresentable {
             self.login = login
             self.onSession = onSession
         }
+
+        /// "Continue with Facebook" and the like open a second window; it's shown on top of the page.
+        func webView(_ page: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
+                     for action: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+            let window = WKWebView(frame: page.bounds, configuration: configuration)
+            window.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            window.customUserAgent = WebLogin.userAgent
+            window.uiDelegate = self
+            page.addSubview(window)
+            return window
+        }
+
+        func webViewDidClose(_ window: WKWebView) { window.removeFromSuperview() }
 
         nonisolated func cookiesDidChange(in store: WKHTTPCookieStore) {
             Task { @MainActor in await check(store) }

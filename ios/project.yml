@@ -53,6 +53,19 @@ targets:
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         CODE_SIGN_ENTITLEMENTS: App/SaveMax.entitlements
 
+  # Runs the real app in a simulator with public posts: xcodebuild test -scheme SaveMaxTests
+  SaveMaxTests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [Tests]
+    dependencies:
+      - target: SaveMax
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.metesahin.savemax.tests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: SaveMax
+
   # The "SaveMax" button in the share sheet of TikTok, YouTube, X, Instagram, Safari…
   SaveMaxShare:
     type: app-extension
@@ -79,3 +92,16 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.metesahin.savemax.C295W4CBW6.share
         CODE_SIGN_ENTITLEMENTS: Share/Share.entitlements
+
+schemes:
+  SaveMax:
+    build:
+      targets:
+        SaveMax: all
+  SaveMaxTests:
+    build:
+      targets:
+        SaveMax: [test]
+        SaveMaxTests: [test]
+    test:
+      targets: [SaveMaxTests]

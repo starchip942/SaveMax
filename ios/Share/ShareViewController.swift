@@ -37,11 +37,13 @@ final class ShareViewController: UIViewController {
             return
         }
         state.platform = platform
+        removeLeftovers(olderThan: 3600)
         do {
             let result = try await Pipeline.run(link, platform: platform, quality: state.quality) { [weak self] text, progress in
                 self?.state.text = text
                 self?.state.progress = progress
             }
+            if let post = result.post { SharedSaves.add(post) }
             state.done = true
             state.progress = nil
             state.text = result.summary

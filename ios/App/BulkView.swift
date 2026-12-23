@@ -58,12 +58,7 @@ struct BulkView: View {
                         Button(action: addField) { Label("Add", systemImage: "plus") }
                             .buttonStyle(.borderless)
                         Spacer()
-                        PasteButton(payloadType: String.self) { strings in
-                            Task { @MainActor in
-                                for s in strings { bulk.add(s) }
-                            }
-                        }
-                        .buttonBorderShape(.capsule)
+                        PasteLinks { bulk.add($0) }
                     }
                 } footer: {
                     if bulk.fields.contains(where: isWrong) {
@@ -123,6 +118,9 @@ struct BulkView: View {
             }
             .scrollDismissesKeyboard(.interactively)
             .navigationTitle("Bulk download")
+            .toolbar {
+                if !bulk.isRunning && !bulk.items.isEmpty { Button("Clear") { bulk.clearItems() } }
+            }
         }
     }
 

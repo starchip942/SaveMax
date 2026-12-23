@@ -43,7 +43,9 @@ enum YouTube {
         guard let id = Links.postID(link, .youtube) else { throw AppError("Couldn't find the video in that YouTube link") }
         // Up to 1080p the Producer app has everything this phone can play, and it's the most dependable.
         let above1080 = VTIsHardwareDecodeSupported(kCMVideoCodecType_AV1) && (quality.cap ?? .max) > 1080
-        let order = above1080 ? clients : clients.filter { $0.name == "IOS_PRODUCER" } + clients.filter { $0.name != "IOS_PRODUCER" }
+        // Above that it comes after every player that has 4K.
+        let producer = clients.filter { $0.name == "IOS_PRODUCER" }, others = clients.filter { $0.name != "IOS_PRODUCER" }
+        let order = above1080 ? others + producer : producer + others
         return order.map { client in
             Method(name: label(client)) {
                 for _ in 1...(client.name == "VISIONOS" ? 3 : 1) {

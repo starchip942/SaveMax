@@ -8,8 +8,10 @@ enum Twitter {
         guard let id = Links.postID(try await Links.resolved(link, .twitter), .twitter) else {
             throw AppError("Paste a link to a post (it has /status/ in it)")
         }
+        // Only the last one settles for a smaller file, and says so.
         let sources: [(String, (String, Quality) async throws -> [MediaItem])] =
-            [("X website", fromX), ("FxTwitter", fromFx), ("vxTwitter", fromVx)]
+            [("X website", { try await fromX($0, $1) }), ("FxTwitter", fromFx), ("vxTwitter", fromVx),
+             ("X website (smaller version)", { try await fromX($0, $1, smaller: true) })]
         return sources.map { name, source in
             Method(name: name) {
                 let items: [MediaItem]
@@ -39,7 +41,7 @@ enum Twitter {
     /// The key every visitor of x.com gets in the site's own code; it isn't tied to an account.
     private static let webKey = "Bearer AAAAAAAAAAAAAAAAAAAAANRILgAAAAAAnNwIzUejRCOuH5E6I8xnZz4puTs%3D1Zv7ttfk8LF81IUq16cHjhLTvJu4FA33AGWWjCpTnA"
 
-    private static func fromX(_ id: String, _ quality: Quality) async throws -> [MediaItem] {
+    private static func fromX(_ id: String, _ quality: Quality, smaller: Bool = false) async throws -> [MediaItem] {
         var headers = ["Authorization": webKey, "User-Agent": Net.desktopUA]
         let guest = try await Net.json(Net.request(URL(string: "https://api.x.com/1.1/guest/activate.json")!, method: "POST", headers: headers))
         guard let token = guest["guest_token"] as? String else { throw AppError("no visitor pass") }
@@ -69,19 +71,20 @@ enum Twitter {
         }
         let tweet = (found["tweet"] as? [String: Any]) ?? found   // posts with limited replies are wrapped once more
         guard tweet["legacy"] is [String: Any] else { throw NotShown() }
-        let items = try xMedia(tweet, quality)
+        let items = try xMedia(tweet, quality, smaller)
         if items.isEmpty, let quote = (tweet["quoted_status_result"] as? [String: Any])?["result"] as? [String: Any] {
-            return try xMedia((quote["tweet"] as? [String: Any]) ?? quote, quality)
+            return try xMedia((quote["tweet"] as? [String: Any]) ?? quote, quality, smaller)
         }
         return items
     }
 
-    private static func xMedia(_ tweet: [String: Any], _ quality: Quality) throws -> [MediaItem] {
+    private static func xMedia(_ tweet: [String: Any], _ quality: Quality, _ smaller: Bool) throws -> [MediaItem] {
         let legacy = tweet["legacy"] as? [String: Any]
         let all = ((legacy?["extended_entities"] as? [String: Any])?["media"] as? [[String: Any]]) ?? []
         return try complete(all) { m in
-            if (m["type"] as? String) == "photo" { return (m["media_url_https"] as? String).flatMap(photo) }
-            return video(ranked((m["video_info"] as? [String: Any])?["variants"], quality))
+            if (m["type"] as? String) == "photo" { return (m["media_url_https"] as? String).flatMap { photo($0, smaller: smaller) } }
+            let versions = ranked((m["video_info"] as? [String: Any])?["variants"], quality)
+            return video(smaller ? versions : Array(versions.prefix(1)))
         }
     }
 
@@ -112,7 +115,7 @@ enum Twitter {
                 return photo(s)
             case "video", "gif":
                 let best = ranked(m["variants"], quality)
-                return video(best.isEmpty ? [s] : best)
+                return video([best.first ?? s])
             default:
                 return nil
             }
@@ -153,15 +156,15 @@ enum Twitter {
         return quality.allowed(mp4, lines: lines).sorted { bitrate($0) > bitrate($1) }.compactMap { $0["url"] as? String }
     }
 
-    /// The original-size photo first, then the address as given.
-    private static func photo(_ s: String) -> MediaItem? {
+    /// The original-size photo. With `smaller` also the address as given, which is a reduced one.
+    private static func photo(_ s: String, smaller: Bool = false) -> MediaItem? {
         guard let plain = webURL(s) else { return nil }
         var urls: [URL] = []
         if var c = URLComponents(string: s) {
             c.queryItems = (c.queryItems ?? []).filter { $0.name != "name" } + [URLQueryItem(name: "name", value: "orig")]
             if let u = c.url { urls.append(u) }
         }
-        if !urls.contains(plain) { urls.append(plain) }
+        if (smaller || urls.isEmpty) && !urls.contains(plain) { urls.append(plain) }
         return .photo(RemoteFile(urls: urls))
     }
 

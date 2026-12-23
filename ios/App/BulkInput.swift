@@ -17,7 +17,7 @@ enum BulkInput {
 
     static func parse(_ text: String, _ platform: Platform) -> Parsed {
         var out = Parsed()
-        for word in pieces(text) {
+        for word in words(text) {
             guard let entry = entry(word, platform) else {
                 out.unknown.append(word)
                 continue
@@ -27,16 +27,25 @@ enum BulkInput {
         return out
     }
 
-    /// Cuts text into links and names.
-    static func pieces(_ text: String) -> [String] {
+    /// The links and names in a pasted text. Around links, only names with an @ count: apps like to share
+    /// "Look at this!" on one line and the link on the next.
+    static func pieces(_ pasted: String) -> [String] {
+        let all = words(pasted)
+        guard all.contains(where: { link($0) != nil }) else { return all }
+        return all.filter { link($0) != nil || $0.hasPrefix("@") }
+    }
+
+    /// Cuts text into links and names. A sentence stays in one piece, so its words aren't taken for usernames.
+    private static func words(_ text: String) -> [String] {
         // Links pasted one after another end up glued together.
         let spaced = text.replacingOccurrences(of: #"(?i)(?=https?://)"#, with: " ", options: .regularExpression)
-        let gaps = CharacterSet.whitespaces.union(CharacterSet(charactersIn: ",;"))
         return spaced.components(separatedBy: .newlines).flatMap { line -> [String] in
-            let words = line.components(separatedBy: gaps).filter { !$0.isEmpty }
-            // Apps like to share "Look at this! https://…". Next to a link, the other words mean nothing.
-            let links = words.filter { link($0) != nil }
-            return links.isEmpty ? words : links
+            let parts = line.components(separatedBy: CharacterSet(charactersIn: ",;")).map {
+                $0.components(separatedBy: .whitespaces).filter { !$0.isEmpty }
+            }.filter { !$0.isEmpty }
+            let links = parts.joined().filter { link($0) != nil }
+            if !links.isEmpty { return links }
+            return parts.flatMap { part in part.allSatisfy { $0.hasPrefix("@") } ? part : [part.joined(separator: " ")] }
         }
     }
 

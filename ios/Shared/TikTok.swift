@@ -17,10 +17,16 @@ enum TikTok {
         let tikwm = Method(name: "TikWM") { try await tikwmStandard(full, quality) }
         let site = Method(name: "TikTok website") { try await website(full, quality) }
         let own = Method(name: "SaveMax helper") { try await viaHelper(full) }
+        // Last, and named, because these settle for less quality.
+        let small = [Method(name: "TikWM (smaller version)") { try await tikwmStandard(full, quality, smaller: true) },
+                     Method(name: "SaveMax helper (smaller version)") { try await viaHelper(full, smaller: true) }]
+        let mine = Method(name: "TikTok (your account)") { try await website(full, quality, WebLogin.tiktok) }
         if WebLogin.tiktok.isSignedIn, await isPrivate(full) {
-            return [Method(name: "TikTok (your account)") { try await website(full, quality, WebLogin.tiktok) }]
+            return [mine]
         }
-        if full.path.contains("/photo/") { return [site, tikwm, own] }
+        // Also when TikTok didn't call it private: posts can be for followers or signed-in people only.
+        let account = WebLogin.tiktok.isSignedIn ? [mine] : []
+        if full.path.contains("/photo/") { return [site, tikwm, own] + account }
 
         return [
             Method(name: "TikWM original upload") { try await original(quality, verdict) { try await tikwmOriginal(full) } },
@@ -32,7 +38,7 @@ enum TikTok {
                     return r.urls
                 }
             },
-        ] + (quality == .best ? [tikwm, site] : [site, tikwm]) + [own]
+        ] + (quality == .best ? [tikwm, site] : [site, tikwm]) + [own] + account + small
     }
 
     /// Every kind of link → the post's full address, which also tells videos and photo posts apart.
@@ -131,7 +137,7 @@ enum TikTok {
 
     // MARK: TikTok's own versions
 
-    private static func tikwmStandard(_ link: URL, _ quality: Quality) async throws -> Extraction {
+    private static func tikwmStandard(_ link: URL, _ quality: Quality, smaller: Bool = false) async throws -> Extraction {
         let d = try await tikwmCall(Net.postForm("https://www.tikwm.com/api/", ["url": link.absoluteString, "hd": "1"],
                                                  headers: ["User-Agent": Net.desktopUA]))
         if let images = d["images"] as? [String], !images.isEmpty { return try photos(images.map { [$0] }) }
@@ -139,6 +145,7 @@ enum TikTok {
         guard let hd = urls.first else { throw AppError("no video link") }
         // hdplay is never above 1080p. For lower limits it has to be measured; if that fails, play is the safe one.
         if urls.count > 1, let cap = quality.cap, cap < 1080, (await lines(hd) ?? .max) > cap { urls.removeFirst() }
+        if !smaller { urls = Array(urls.prefix(1)) }
         return Extraction(items: [.video(RemoteFile(urls: urls, headers: headers))])
     }
 
@@ -169,7 +176,8 @@ enum TikTok {
 
     /// The versions TikTok's own web player picks from.
     private static func website(_ link: URL, _ quality: Quality, _ login: WebLogin? = nil) async throws -> Extraction {
-        let page = try await postPage(link, login?.headers() ?? headers)
+        let page: (html: String, url: URL, cookies: [String: String])
+        if let login { page = try await login.using { try await postPage(link, login.headers()) } } else { page = try await postPage(link, headers) }
         guard let data = pageData(page.html), let item = findObject("itemStruct", in: data) else {
             switch status(page.html) {
             case 10204: throw AppError("TikTok says this post was deleted")
@@ -220,7 +228,7 @@ enum TikTok {
 
     // MARK: the Cloudflare helper (MusicallyDown from another address; also does photo posts)
 
-    private static func viaHelper(_ link: URL) async throws -> Extraction {
+    private static func viaHelper(_ link: URL, smaller: Bool = false) async throws -> Extraction {
         var c = URLComponents(url: helper, resolvingAgainstBaseURL: false)!
         c.queryItems = [URLQueryItem(name: "url", value: link.absoluteString)]
         let o = try await Net.json(Net.request(c.url!))
@@ -229,6 +237,7 @@ enum TikTok {
         }
         if (o["type"] as? String) == "photo" { return try photos((o["images"] as? [[String]]) ?? []) }
 
+        if !smaller && o["hd"] as? Bool == false { throw AppError("HD wasn't offered") }
         var urls: [URL] = []
         for key in ["direct", "proxied"] {
             if let s = o[key] as? String, let u = webURL(s), !urls.contains(u) { urls.append(u) }
