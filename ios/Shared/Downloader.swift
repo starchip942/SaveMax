@@ -10,17 +10,30 @@ enum Downloader {
                 if f.chunked, let size = f.size {
                     try await chunked(url, f.headers, size, dest, progress)
                 } else {
-                    let tmp = try await FileDownload(progress).run(Net.request(url, headers: f.headers))
+                    let request = Net.request(url, headers: f.headers)
+                    let tmp: URL
+                    do { tmp = try await FileDownload(progress).run(request) } catch let e as URLError where e.code == .networkConnectionLost {
+                        // Happens after the app was in the background; the address itself is still good.
+                        tmp = try await FileDownload(progress).run(request)
+                    }
                     try FileManager.default.moveItem(at: tmp, to: dest)
                 }
                 return
-            } catch is CancellationError {
-                throw CancellationError()
             } catch {
+                try Task.checkCancellation()
+                if StorageFull.isReason(for: error) { throw error }
                 lastError = error
             }
         }
         throw lastError
+    }
+
+    /// YouTube takes the wanted bytes as part of the address.
+    static func piece(of url: URL, from start: Int64, to end: Int64) -> URL {
+        guard var c = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return url }
+        // Added as is: rebuilding the query would change characters that YouTube signed.
+        c.percentEncodedQuery = (c.percentEncodedQuery.map { $0 + "&" } ?? "") + "range=\(start)-\(end)"
+        return c.url ?? url
     }
 
     private static func chunked(_ url: URL, _ headers: [String: String], _ size: Int64, _ dest: URL,
@@ -32,23 +45,23 @@ enum Downloader {
         var start: Int64 = 0
         while start < size {
             let end = min(start + step, size) - 1
-            var c = URLComponents(url: url, resolvingAgainstBaseURL: false)!
-            c.queryItems = (c.queryItems ?? []) + [URLQueryItem(name: "range", value: "\(start)-\(end)")]
+            let address = piece(of: url, from: start, to: end)
             var attempt = 0
             while true {
                 do {
                     let base = start
                     let tmp = try await FileDownload { done, _ in progress(base + done, size) }
-                        .run(Net.request(c.url!, headers: headers))
+                        .run(Net.request(address, headers: headers))
+                    defer { try? FileManager.default.removeItem(at: tmp) }
                     let data = try Data(contentsOf: tmp)
-                    try? FileManager.default.removeItem(at: tmp)
                     guard !data.isEmpty else { throw AppError("YouTube sent an empty piece") }
+                    guard Int64(data.count) <= end - start + 1 else { throw AppError("YouTube sent the wrong piece") }
                     try handle.write(contentsOf: data)
                     start += Int64(data.count)
                     break
                 } catch {
                     attempt += 1
-                    if attempt >= 3 || error is CancellationError { throw error }
+                    if attempt >= 3 || Task.isCancelled || StorageFull.isReason(for: error) { throw error }
                     try await Task.sleep(nanoseconds: 1_000_000_000)
                 }
             }
@@ -61,21 +74,29 @@ final class FileDownload: NSObject, URLSessionDownloadDelegate {
     private let onProgress: (Int64, Int64) -> Void
     private var continuation: CheckedContinuation<URL, Error>?
     private var result: Result<URL, Error>?
+    private var finished: Result<URL, Error>?
+    private let lock = NSLock()
 
     init(_ onProgress: @escaping (Int64, Int64) -> Void) { self.onProgress = onProgress }
 
     func run(_ request: URLRequest) async throws -> URL {
         let config = URLSessionConfiguration.default
-        config.timeoutIntervalForRequest = 60
+        config.timeoutIntervalForRequest = 30
+        config.httpShouldSetCookies = false   // so a Cookie header we set ourselves is sent as is
+        config.httpCookieStorage = nil
         let session = URLSession(configuration: config, delegate: self, delegateQueue: nil)
         defer { session.finishTasksAndInvalidate() }
+        let task = session.downloadTask(with: request)
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (c: CheckedContinuation<URL, Error>) in
-                self.continuation = c
-                session.downloadTask(with: request).resume()
+                lock.lock()
+                let early = finished   // cancelled before it began
+                if early == nil { continuation = c }
+                lock.unlock()
+                if let early { c.resume(with: early) } else { task.resume() }
             }
         } onCancel: {
-            session.invalidateAndCancel()
+            task.cancel()
         }
     }
 
@@ -105,7 +126,11 @@ final class FileDownload: NSObject, URLSessionDownloadDelegate {
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         let r: Result<URL, Error>
         if let error { r = .failure(error) } else { r = result ?? .failure(AppError("Download failed")) }
-        continuation?.resume(with: r)
+        lock.lock()
+        let waiting = continuation
         continuation = nil
+        finished = r
+        lock.unlock()
+        waiting?.resume(with: r)
     }
 }

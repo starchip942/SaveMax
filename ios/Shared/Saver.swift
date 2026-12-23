@@ -3,6 +3,22 @@ import ImageIO
 import Photos
 import UniformTypeIdentifiers
 
+/// The moment of saving for each item, always later than the one before. That keeps everything in order
+/// at the end of the library, also when many items are saved in the same second.
+enum SaveDates {
+    private static let lock = NSLock()
+    private static var last = Date.distantPast
+
+    static func next(_ count: Int) -> [Date] {
+        lock.lock()
+        defer { lock.unlock() }
+        return (0..<count).map { _ in
+            last = max(Date(), last.addingTimeInterval(0.01))
+            return last
+        }
+    }
+}
+
 /// Cleans files (no original dates, location, tags or comments) and adds them to Photos dated now,
 /// so they show up at the end of the library.
 enum Saver {
@@ -88,13 +104,48 @@ enum Saver {
         return out
     }
 
-    static func add(_ file: URL, isVideo: Bool, date: Date) async throws {
-        try await PHPhotoLibrary.shared().performChanges {
-            let request = PHAssetCreationRequest.forAsset()
-            request.creationDate = date
-            let options = PHAssetResourceCreationOptions()
-            options.shouldMoveFile = true
-            request.addResource(with: isVideo ? .video : .photo, fileURL: file, options: options)
+    /// What was really saved, read from the file itself: "1080p60 H.265 · 19.4 MB".
+    static func describe(_ file: URL, isVideo: Bool) async -> String {
+        var parts: [String] = []
+        if isVideo, let track = try? await AVURLAsset(url: file).loadTracks(withMediaType: .video).first,
+           let (size, rate, formats) = try? await track.load(.naturalSize, .nominalFrameRate, .formatDescriptions) {
+            let fps = Int(rate.rounded())
+            var text = "\(Int(min(abs(size.width), abs(size.height))))p" + (fps > 30 ? "\(fps)" : "")
+            switch formats.first.map(CMFormatDescriptionGetMediaSubType) {
+            case kCMVideoCodecType_H264?: text += " H.264"
+            case kCMVideoCodecType_HEVC?, kCMVideoCodecType_DolbyVisionHEVC?: text += " H.265"
+            case kCMVideoCodecType_AV1?: text += " AV1"
+            default: break
+            }
+            parts.append(text)
+        } else if !isVideo, let src = CGImageSourceCreateWithURL(file as CFURL, nil),
+                  let p = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any],
+                  let w = p[kCGImagePropertyPixelWidth] as? Int, let h = p[kCGImagePropertyPixelHeight] as? Int {
+            parts.append("\(w)×\(h)")
         }
+        if let bytes = (try? FileManager.default.attributesOfItem(atPath: file.path))?[.size] as? Int64 {
+            parts.append(String(format: "%.1f MB", Double(bytes) / 1_000_000))
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    /// Adds a whole post at once: either everything lands in Photos or nothing does.
+    static func add(_ files: [(url: URL, isVideo: Bool)]) async throws {
+        let dates = SaveDates.next(files.count)
+        try await PHPhotoLibrary.shared().performChanges {
+            for (n, file) in files.enumerated() {
+                let request = PHAssetCreationRequest.forAsset()
+                request.creationDate = dates[n]   // counts for the place in the library, whatever the file says
+                let options = PHAssetResourceCreationOptions()
+                options.shouldMoveFile = true
+                request.addResource(with: file.isVideo ? .video : .photo, fileURL: file.url, options: options)
+            }
+        }
+    }
+
+    /// No permission, or no space left.
+    static func isPhotosUnavailable(_ error: Error) -> Bool {
+        guard let code = (error as? PHPhotosError)?.code else { return false }
+        return code == .accessUserDenied || code == .accessRestricted || code == .notEnoughSpace
     }
 }

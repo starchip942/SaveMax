@@ -1,36 +1,121 @@
 name: SaveMax iOS app
 
-# Builds an unsigned SaveMax.ipa. Signing happens outside GitHub, so no Apple keys live here.
+# Builds SaveMax.ipa. With the four signing secrets set it comes out signed and ready to install,
+# without them unsigned. A signed app lists the phones it's for, and anyone can download the builds of a
+# public repo, so there it always stays unsigned. The keys only exist as GitHub secrets, never in this repo:
+#   IOS_CERT_P12_BASE64       certificate with its private key (.p12)
+#   IOS_CERT_PASSWORD         the password of that .p12
+#   IOS_APP_PROFILE_BASE64    provisioning profile for the app
+#   IOS_SHARE_PROFILE_BASE64  provisioning profile for the Share button (its ID starts with the app's ID)
 on:
   push:
     branches: [main]
     paths: ["ios/**", ".github/workflows/ios.yml"]
   workflow_dispatch:
+    inputs:
+      only:
+        description: Tests to run, such as test1TikTokVideo test2XVideo (empty for all)
+        required: false
+      mac:
+        description: Another kind of Mac, when these are all taken (macos-26, macos-15-intel)
+        required: false
 
 permissions:
   contents: read
 
 jobs:
   build:
-    runs-on: macos-15
+    if: inputs.only == '' || inputs.only == null
+    runs-on: ${{ inputs.mac || 'macos-15' }}
     timeout-minutes: 30
     defaults:
       run:
         working-directory: ios
     steps:
       - uses: actions/checkout@v4
-      - run: brew install xcodegen && xcodegen generate
+      - uses: actions/cache@v4
+        id: vpx
+        with:
+          path: ios/VPX/CVPX.xcframework
+          key: vpx-${{ runner.arch }}-${{ hashFiles('ios/VPX/build.sh', 'ios/VPX/savemax_vpx.h', 'ios/VPX/module.modulemap') }}
+      - name: VP9 decoder
+        if: steps.vpx.outputs.cache-hit != 'true'
+        run: bash VPX/build.sh
+      - run: bash generate.sh
       - name: Build
         run: |
           xcodebuild -project SaveMax.xcodeproj -scheme SaveMax -configuration Release -sdk iphoneos \
             -derivedDataPath dd CODE_SIGNING_ALLOWED=NO build > build.log 2>&1 || true
           grep -E "error:|warning: .*SaveMax|BUILD (SUCCEEDED|FAILED)" build.log || true
           grep -q "BUILD SUCCEEDED" build.log
-      - name: Package the unsigned IPA
-        run: |
           mkdir -p Payload && cp -R dd/Build/Products/Release-iphoneos/SaveMax.app Payload/
-          zip -qry SaveMax.ipa Payload
+      - name: Sign
+        id: sign
+        if: github.event.repository.private
+        env:
+          CERT: ${{ secrets.IOS_CERT_P12_BASE64 }}
+          CERT_PASSWORD: ${{ secrets.IOS_CERT_PASSWORD }}
+          APP_PROFILE: ${{ secrets.IOS_APP_PROFILE_BASE64 }}
+          SHARE_PROFILE: ${{ secrets.IOS_SHARE_PROFILE_BASE64 }}
+        run: |
+          if [ -z "$CERT" ]; then
+            echo "No signing secrets, so the app stays unsigned."
+            exit 0
+          fi
+          bash sign.sh Payload/SaveMax.app
+          echo "name=SaveMax" >> "$GITHUB_OUTPUT"
+      - name: Package the IPA
+        run: zip -qry SaveMax.ipa Payload
       - uses: actions/upload-artifact@v4
         with:
-          name: SaveMax-unsigned
+          name: ${{ steps.sign.outputs.name || 'SaveMax-unsigned' }}
           path: ios/SaveMax.ipa
+
+  # Uses the app in a simulator: saves public posts, then looks at what's in Photos.
+  test:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ${{ inputs.mac || 'macos-15' }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: ios
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        id: vpx
+        with:
+          path: ios/VPX/CVPX.xcframework
+          key: vpx-${{ runner.arch }}-${{ hashFiles('ios/VPX/build.sh', 'ios/VPX/savemax_vpx.h', 'ios/VPX/module.modulemap') }}
+      - name: VP9 decoder
+        if: steps.vpx.outputs.cache-hit != 'true'
+        run: bash VPX/build.sh
+      - run: bash generate.sh
+      - run: brew install --force-bottle exiftool > /dev/null || true   # only for the check of Photos
+        timeout-minutes: 3
+        continue-on-error: true
+      - name: Start a simulator
+        run: |
+          id=$(xcrun simctl list devices available -j | jq -r '[.devices | to_entries[] | select(.key | contains("iOS")) | .value[] | select(.name | startswith("iPhone"))] | last | .udid')
+          echo "SIM=$id" >> "$GITHUB_ENV"
+          xcrun simctl boot "$id" && xcrun simctl bootstatus "$id" > /dev/null
+          xcrun simctl list devices booted
+      - name: Use the app
+        env:
+          ONLY: ${{ inputs.only }}
+        run: |
+          for t in $ONLY; do some+=("-only-testing:SaveMaxTests/SaveMaxTests/$t"); done
+          xcodebuild test -project SaveMax.xcodeproj -scheme SaveMaxTests -destination "id=$SIM" -derivedDataPath dd \
+            "${some[@]}" -resultBundlePath result.xcresult CODE_SIGNING_ALLOWED=NO > test.log 2>&1 || failed=1
+          grep -E "error:|SCREEN |Test Case .*(passed|failed)|TEST (SUCCEEDED|FAILED)" test.log || tail -50 test.log
+          exit ${failed:-0}
+      - name: What's in Photos now
+        if: always()
+        run: bash Tests/check_photos.sh "$SIM"
+      - name: Collect the screenshots
+        if: always()
+        run: xcrun xcresulttool export attachments --path result.xcresult --output-path shots
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: screenshots
+          path: ios/shots

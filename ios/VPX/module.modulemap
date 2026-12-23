@@ -1,0 +1,4 @@
+module CVPX {
+    header "savemax_vpx.h"
+    export *
+}
