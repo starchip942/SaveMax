@@ -14,8 +14,8 @@ one() {   # name, sdk, clang target, libvpx target
   # libvpx only knows Macs with these chips, so it's pointed at the other SDK and given a compiler for it.
   cp -R src "src-$1"
   sed -i '' "s/show_darwin_sdk_path macosx/show_darwin_sdk_path $2/" "src-$1/build/make/configure.sh"
-  local clang="$(xcrun --sdk "$2" -f clang)"
-  mkdir "$1" && (cd "$1" && CC="$clang -target $3" CXX="$clang++ -target $3" LD="$clang -target $3" \
+  local clang="$(xcrun --sdk "$2" -f clang)" to="-target $3 -isysroot $(xcrun --sdk "$2" --show-sdk-path)"
+  mkdir "$1" && (cd "$1" && CC="$clang $to" CXX="$clang++ $to" LD="$clang $to" \
     "../src-$1/configure" --target="$4" \
       --disable-vp8 --disable-vp9-encoder --enable-vp9-decoder --disable-examples --disable-tools --disable-docs \
       --disable-unit-tests --disable-webm-io --disable-libyuv --disable-shared --enable-static --enable-pic \
