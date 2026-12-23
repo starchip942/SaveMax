@@ -10,23 +10,23 @@ enum YouTube {
     }
 
     // Tried in order. These give direct links without extra tokens or running YouTube's own script.
-    // Same list and versions as yt-dlp (Dec 2026): when YouTube breaks one, look there for new values
+    // Mostly the versions yt-dlp uses (Dec 2026; newer iPhone versions give no links): when YouTube breaks one, look there for new values
     // (INNERTUBE_CLIENTS in yt_dlp/extractor/youtube/_base.py).
     static let clients = [
-        // up to 8K; no "made for kids" videos
+        // up to 8K; no "made for kids" videos; YouTube cuts off roughly every third visit
         Client(name: "VISIONOS", version: "1.02", id: "101",
                userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15",
                extra: ["deviceMake": "Apple", "deviceModel": "RealityDevice17,1", "osName": "visionOS", "osVersion": "26.5.23O471"]),
-        // same formats, but its downloads are refused now and then
-        Client(name: "ANDROID_VR", version: "1.65.10", id: "28",
-               userAgent: "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
-               extra: ["deviceMake": "Oculus", "deviceModel": "Quest 3", "androidSdkVersion": 32, "osName": "Android", "osVersion": "12L"]),
-        // these two stop at 1080p
+        // stops at 1080p H.264, but always delivers
         Client(name: "IOS_PRODUCER", version: "0.147.945", id: "92",
                userAgent: "com.google.ios.youtubeproducer/0.147.945 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
                extra: ["deviceMake": "Apple", "deviceModel": "iPhone16,2", "osName": "iPhone", "osVersion": "18.3.2.22D82"]),
-        Client(name: "IOS", version: "21.26.4", id: "5",
-               userAgent: "com.google.ios.youtube/21.26.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
+        // these two often stop after the first megabyte; good for short videos
+        Client(name: "ANDROID_VR", version: "1.65.10", id: "28",
+               userAgent: "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
+               extra: ["deviceMake": "Oculus", "deviceModel": "Quest 3", "androidSdkVersion": 32, "osName": "Android", "osVersion": "12L"]),
+        Client(name: "IOS", version: "20.10.4", id: "5",
+               userAgent: "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
                extra: ["deviceMake": "Apple", "deviceModel": "iPhone16,2", "osName": "iPhone", "osVersion": "18.3.2.22D82"]),
     ]
 
@@ -48,10 +48,16 @@ enum YouTube {
 
     static func methods(_ link: URL, _ quality: Quality) throws -> [Method] {
         guard let id = videoID(link) else { throw AppError("Couldn't find the video in that YouTube link") }
-        return clients.map { client in
+        // Up to 1080p the Producer app has everything this phone can play, and it's the most dependable.
+        let above1080 = VTIsHardwareDecodeSupported(kCMVideoCodecType_AV1) && (quality.cap ?? .max) > 1080
+        let order = above1080 ? clients : clients.filter { $0.name == "IOS_PRODUCER" } + clients.filter { $0.name != "IOS_PRODUCER" }
+        return order.map { client in
             Method(name: label(client)) {
-                guard let pick = choose(try await streams(id, client), client, quality) else { throw AppError("no usable download") }
-                return pick
+                for _ in 1...(client.name == "VISIONOS" ? 3 : 1) {
+                    guard let pick = choose(try await streams(id, client), client, quality) else { throw AppError("no usable download") }
+                    if await isComplete(pick) { return pick }
+                }
+                throw AppError("YouTube only gives the beginning of the file")
             }
         } + [Method(name: "YouTube (old single file, low quality)") {
             for client in clients {
@@ -59,6 +65,13 @@ enum YouTube {
             }
             throw AppError("no usable download")
         }]
+    }
+
+    /// Some visits only get the first megabyte. Asking for the last bytes shows it before downloading anything.
+    private static func isComplete(_ pick: Extraction) async -> Bool {
+        guard case .split(let video, _)? = pick.items.first, let size = video.size, let url = video.urls.first else { return true }
+        let end = Downloader.piece(of: url, from: max(0, size - 1000), to: size - 1)
+        return (try? await Net.data(Net.request(end, headers: video.headers))) != nil
     }
 
     private static func streams(_ id: String, _ client: Client) async throws -> [String: Any] {

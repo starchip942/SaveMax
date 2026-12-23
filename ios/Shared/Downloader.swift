@@ -27,6 +27,14 @@ enum Downloader {
         throw lastError
     }
 
+    /// YouTube takes the wanted bytes as part of the address.
+    static func piece(of url: URL, from start: Int64, to end: Int64) -> URL {
+        guard var c = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return url }
+        // Added as is: rebuilding the query would change characters that YouTube signed.
+        c.percentEncodedQuery = (c.percentEncodedQuery.map { $0 + "&" } ?? "") + "range=\(start)-\(end)"
+        return c.url ?? url
+    }
+
     private static func chunked(_ url: URL, _ headers: [String: String], _ size: Int64, _ dest: URL,
                                 _ progress: @escaping (Int64, Int64) -> Void) async throws {
         FileManager.default.createFile(atPath: dest.path, contents: nil)
@@ -36,14 +44,13 @@ enum Downloader {
         var start: Int64 = 0
         while start < size {
             let end = min(start + step, size) - 1
-            var c = URLComponents(url: url, resolvingAgainstBaseURL: false)!
-            c.queryItems = (c.queryItems ?? []) + [URLQueryItem(name: "range", value: "\(start)-\(end)")]
+            let address = piece(of: url, from: start, to: end)
             var attempt = 0
             while true {
                 do {
                     let base = start
                     let tmp = try await FileDownload { done, _ in progress(base + done, size) }
-                        .run(Net.request(c.url!, headers: headers))
+                        .run(Net.request(address, headers: headers))
                     let data = try Data(contentsOf: tmp)
                     try? FileManager.default.removeItem(at: tmp)
                     guard !data.isEmpty else { throw AppError("YouTube sent an empty piece") }
