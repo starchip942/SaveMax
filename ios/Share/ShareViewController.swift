@@ -38,13 +38,14 @@ final class ShareViewController: UIViewController {
         }
         state.platform = platform
         removeLeftovers(olderThan: 3600)
+        let ask: Pipeline.Choose = { [weak self] previews in
+            let choice = Choice(previews)
+            self?.state.choice = choice
+            defer { self?.state.choice = nil }
+            return try await choice.wait()
+        }
         do {
-            let result = try await Pipeline.run(link, platform: platform, quality: state.quality, choose: Choosing.isOn ? { [weak self] previews in
-                let choice = Choice(previews)
-                self?.state.choice = choice
-                defer { self?.state.choice = nil }
-                return try await choice.wait()
-            } : nil) { [weak self] text, progress in
+            let result = try await Pipeline.run(link, platform: platform, quality: state.quality, choose: Choosing.isOn ? ask : nil) { [weak self] text, progress in
                 self?.state.text = text
                 self?.state.progress = progress
             }
