@@ -4,8 +4,8 @@ import Foundation
 /// X itself is asked first (as a visitor who isn't signed in), then FxTwitter and vxTwitter, which also
 /// know some posts X hides from visitors.
 enum Twitter {
-    static func methods(_ link: URL, _ quality: Quality) throws -> [Method] {
-        guard let id = capture(#"/status(?:es)?/(\d+)"#, link.path) else {
+    static func methods(_ link: URL, _ quality: Quality) async throws -> [Method] {
+        guard let id = Links.postID(try await Links.resolved(link, .twitter), .twitter) else {
             throw AppError("Paste a link to a post (it has /status/ in it)")
         }
         let sources: [(String, (String, Quality) async throws -> [MediaItem])] =

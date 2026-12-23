@@ -9,12 +9,7 @@ enum Instagram {
     static let headersCDN = ["User-Agent": Net.desktopUA, "Referer": "https://www.instagram.com/"]
 
     static func methods(_ link: URL, _ quality: Quality) async throws -> [Method] {
-        let pattern = #"/(?:p|reel|reels|tv)/([A-Za-z0-9_-]+)"#
-        var found = link.path.contains("/share/") ? nil : capture(pattern, link.path)
-        if found == nil, let page = try? await Net.page(link, headers: ["User-Agent": Net.desktopUA]) {
-            found = capture(pattern, page.url.path)   // instagram.com/share/… links lead to the real one
-        }
-        guard let code = found, let id = mediaID(code) else { throw AppError("Paste a link to an Instagram post or reel. For a whole profile, use Bulk download.") }
+        guard let code = Links.postID(try await Links.resolved(link, .instagram), .instagram), let id = mediaID(code) else { throw AppError("Paste a link to an Instagram post or reel. For a whole profile, use the Bulk tab.") }
 
         let visitor = Method(name: "Instagram (without signing in)") { try await asVisitor(id, code, quality) }
         let page = Method(name: "Instagram post page") { try await fromPage(code, quality) }

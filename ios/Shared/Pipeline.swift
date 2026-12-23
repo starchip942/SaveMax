@@ -16,9 +16,9 @@ enum Pipeline {
         try await Saver.ensureAccess()
         let methods: [Method]
         switch platform {
-        case .tiktok: methods = await TikTok.methods(link, quality)
+        case .tiktok: methods = try await TikTok.methods(link, quality)
         case .youtube: methods = try YouTube.methods(link, quality)
-        case .twitter: methods = try Twitter.methods(link, quality)
+        case .twitter: methods = try await Twitter.methods(link, quality)
         case .instagram: methods = try await Instagram.methods(link, quality)
         }
 

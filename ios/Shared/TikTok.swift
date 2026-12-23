@@ -11,8 +11,8 @@ enum TikTok {
     static let helper = URL(string: "https://asafa.metesahin10.workers.dev/")!
     static let headers = ["User-Agent": Net.desktopUA, "Referer": "https://www.tiktok.com/"]
 
-    static func methods(_ link: URL, _ quality: Quality) async -> [Method] {
-        let full = await resolve(link)
+    static func methods(_ link: URL, _ quality: Quality) async throws -> [Method] {
+        let full = try await resolve(link)
         let verdict = Verdict()
         let tikwm = Method(name: "TikWM") { try await tikwmStandard(full, quality) }
         let site = Method(name: "TikTok website") { try await website(full, quality) }
@@ -35,12 +35,16 @@ enum TikTok {
         ] + (quality == .best ? [tikwm, site] : [site, tikwm]) + [own]
     }
 
-    /// Short links (vm., vt., /t/) → the full address, which also tells videos and photo posts apart.
-    private static func resolve(_ link: URL) async -> URL {
-        if capture(#"/(?:video|photo)/(\d+)"#, link.path) != nil { return link }
-        guard let page = try? await Net.page(link, headers: headers),
-              capture(#"/(?:video|photo)/(\d+)"#, page.url.path) != nil else { return link }
-        return page.url
+    /// Every kind of link → the post's full address, which also tells videos and photo posts apart.
+    private static func resolve(_ link: URL) async throws -> URL {
+        // If a short link can't be followed, the services still get it as it is; they can read it too.
+        guard let url = try? await Links.resolved(link, .tiktok) else { return link }
+        guard let id = Links.postID(url, .tiktok) else {
+            throw AppError(Links.profile(url, .tiktok) == nil ? "Paste a link to a TikTok video or photo post"
+                           : "That's a link to a profile. The Bulk tab can save all of it.")
+        }
+        let user = Links.profile(url, .tiktok) ?? "_"
+        return URL(string: "https://www.tiktok.com/@\(user)/\(url.path.contains("/photo/") ? "photo" : "video")/\(id)")!
     }
 
     // MARK: the original upload

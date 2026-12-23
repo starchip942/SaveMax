@@ -9,9 +9,10 @@ enum Platform: String, CaseIterable, Identifiable {
     static func detect(_ url: URL) -> Platform? {
         let host = (url.host ?? "").lowercased()
         func on(_ domain: String) -> Bool { host == domain || host.hasSuffix("." + domain) }
-        if on("tiktok.com") { return .tiktok }
+        if on("tiktok.com") || on("tiktokv.com") || on("tiktokv.us") { return .tiktok }
         if on("youtube.com") || on("youtu.be") || on("youtube-nocookie.com") { return .youtube }
-        if on("twitter.com") || on("x.com") || on("fxtwitter.com") || on("vxtwitter.com") || on("fixupx.com") { return .twitter }
+        if on("twitter.com") || on("x.com") || on("fxtwitter.com") || on("vxtwitter.com") || on("fixupx.com") || on("fixvx.com")
+            || on("t.co") { return .twitter }
         if on("instagram.com") || on("instagr.am") { return .instagram }
         return nil
     }
@@ -126,7 +127,7 @@ func findLink(in text: String) -> URL? {
     guard let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue) else { return nil }
     let range = NSRange(text.startIndex..., in: text)
     for match in detector.matches(in: text, range: range) {
-        if let url = match.url, Platform.detect(url) != nil { return url }
+        if let url = match.url.map(Links.unwrapped), Platform.detect(url) != nil { return webURL(url.absoluteString) }
     }
     return nil
 }
@@ -149,13 +150,17 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
 enum Net {
     static let desktopUA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36"
 
-    static let session: URLSession = {
+    static let session = newSession(following: true)
+    /// Stops at redirects. For requests with a sign-in, so that never travels on, and for reading short links.
+    static let staying = newSession(following: false)
+
+    private static func newSession(following: Bool) -> URLSession {
         let c = URLSessionConfiguration.default
         c.timeoutIntervalForRequest = 20   // only small lookups; a dead service shouldn't hold up the next method
         c.httpShouldSetCookies = false
         c.httpCookieAcceptPolicy = .never
-        return URLSession(configuration: c)
-    }()
+        return URLSession(configuration: c, delegate: following ? nil : NoRedirect(), delegateQueue: nil)
+    }
 
     static func request(_ url: URL, method: String = "GET", headers: [String: String] = [:], body: Data? = nil) -> URLRequest {
         var r = URLRequest(url: url)
@@ -166,9 +171,8 @@ enum Net {
     }
 
     static func data(_ r: URLRequest) async throws -> Data {
-        // Never carry sign-in cookies along to wherever a redirect points.
-        let keepHere = r.value(forHTTPHeaderField: "Cookie") != nil
-        let (data, response) = try await session.data(for: r, delegate: keepHere ? NoRedirect() : nil)
+        let signedIn = r.value(forHTTPHeaderField: "Cookie") != nil
+        let (data, response) = try await (signedIn ? staying : session).data(for: r)
         if let h = response as? HTTPURLResponse, !(200..<300).contains(h.statusCode) {
             throw AppError("\(r.url?.host ?? "The server") said \(h.statusCode)")
         }
@@ -190,8 +194,7 @@ enum Net {
 
     /// A page's text, where it ended up after redirects, and the cookies it set.
     static func page(_ url: URL, headers: [String: String]) async throws -> (html: String, url: URL, cookies: [String: String]) {
-        let (data, response) = try await session.data(for: request(url, headers: headers),
-                                                      delegate: headers["Cookie"] == nil ? nil : NoRedirect())
+        let (data, response) = try await (headers["Cookie"] == nil ? session : staying).data(for: request(url, headers: headers))
         guard let h = response as? HTTPURLResponse, (200..<300).contains(h.statusCode) else {
             throw AppError("\(url.host ?? "The server") said \((response as? HTTPURLResponse)?.statusCode ?? 0)")
         }

@@ -39,15 +39,8 @@ enum YouTube {
         }
     }
 
-    static func videoID(_ u: URL) -> String? {
-        let host = (u.host ?? "").lowercased()
-        if host.hasSuffix("youtu.be") { return u.pathComponents.dropFirst().first }
-        if let v = URLComponents(url: u, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "v" })?.value { return v }
-        return capture(#"/(?:shorts|live|embed|v)/([A-Za-z0-9_-]{11})"#, u.path)
-    }
-
     static func methods(_ link: URL, _ quality: Quality) throws -> [Method] {
-        guard let id = videoID(link) else { throw AppError("Couldn't find the video in that YouTube link") }
+        guard let id = Links.postID(link, .youtube) else { throw AppError("Couldn't find the video in that YouTube link") }
         // Up to 1080p the Producer app has everything this phone can play, and it's the most dependable.
         let above1080 = VTIsHardwareDecodeSupported(kCMVideoCodecType_AV1) && (quality.cap ?? .max) > 1080
         let order = above1080 ? clients : clients.filter { $0.name == "IOS_PRODUCER" } + clients.filter { $0.name != "IOS_PRODUCER" }

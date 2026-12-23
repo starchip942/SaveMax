@@ -132,8 +132,12 @@ final class BulkModel: ObservableObject {
 
     /// Turns what was filled in into single posts. Profiles go oldest first, so the newest post ends up last in the library.
     private func list(_ entries: [BulkInput.Entry], _ platform: Platform, _ limit: Limit) async {
-        for entry in entries {
+        for given in entries {
             if Task.isCancelled { return }
+            var entry = given
+            // A short link can also lead to a profile.
+            if case .post(let link) = given, BulkInput.hasProfiles(platform), Links.isShort(link, platform),
+               let real = try? await Links.resolved(link, platform), let found = BulkInput.entry(real, platform) { entry = found }
             switch entry {
             case .post(let link):
                 items.append(Item(link: link, platform: platform, profileKey: nil))
