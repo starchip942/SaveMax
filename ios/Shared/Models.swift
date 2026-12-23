@@ -39,10 +39,15 @@ struct RemoteFile {
 enum MediaItem {
     case video(RemoteFile)                          // one file with sound
     case split(video: RemoteFile, audio: RemoteFile) // picture and sound come separately, joined after
+    case convert(video: RemoteFile, audio: RemoteFile?) // VP9, made into H.265 on the phone
     case photo(RemoteFile)
 }
 
-struct Extraction { var items: [MediaItem] }
+struct Extraction {
+    var items: [MediaItem]
+    /// Shown behind the method's name.
+    var note: String? = nil
+}
 
 /// One way of getting a post. A platform lists its methods best first; if one fails, also halfway
 /// through its download, the next one is tried. `name` is what the app shows after saving.

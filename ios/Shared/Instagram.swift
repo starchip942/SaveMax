@@ -4,7 +4,8 @@ import VideoToolbox
 /// Instagram posts, reels and carousels. Public posts are read as a visitor. For posts visitors
 /// can't see, such as those of private accounts you follow, sign in once inside the app.
 /// Either way the best stream comes from the DASH list, the same one Instagram's player uses. Requests say
-/// they're Safari: Chrome gets VP9, which Photos can't play. In H.264 Instagram stops at 720p for many videos.
+/// they're Safari to get H.264, which Photos can play, but there Instagram stops at 720p. Chrome gets 1080p,
+/// up to 60 pictures a second, in VP9; if that's sharper it's taken and converted on the phone.
 enum Instagram {
     static let appID = "936619743392459"
     static let headersCDN = ["User-Agent": Net.desktopUA, "Referer": "https://www.instagram.com/"]
@@ -13,12 +14,13 @@ enum Instagram {
         guard let code = Links.postID(try await Links.resolved(link, .instagram), .instagram), let id = mediaID(code) else { throw AppError("Paste a link to an Instagram post or reel. For a whole profile, use the Bulk tab.") }
 
         let visitor = Method(name: "Instagram (without signing in)") { try await asVisitor(id, code, quality) }
+        let plain = Method(name: "Instagram (without signing in, not converted)") { try await asVisitor(id, code, quality, sharpest: false) }
         let page = Method(name: "Instagram post page") { try await fromPage(code, quality) }
         // Instagram's ready-made file has a lower bitrate; only for when joining picture and sound fails
         let ready = Method(name: "Instagram (ready-made file)") { try await asVisitor(id, code, quality, ready: true) }
-        guard WebLogin.instagram.isSignedIn else { return [visitor, page, ready] }
+        guard WebLogin.instagram.isSignedIn else { return [visitor, plain, page, ready] }
         // Visitor first: the files are the same, and your account isn't used more than needed.
-        return [visitor, Method(name: "Instagram (your account)") { try await fromAPI(id, quality) }, page, ready,
+        return [visitor, plain, Method(name: "Instagram (your account)") { try await fromAPI(id, quality) }, page, ready,
                 Method(name: "Instagram (your account, ready-made file)") { try await fromAPI(id, quality, ready: true) }]
     }
 
@@ -49,12 +51,16 @@ enum Instagram {
 
     /// Signed in or not, Instagram describes a post the same way.
     private static func extraction(_ media: [String: Any], _ quality: Quality, ready: Bool = false) throws -> Extraction {
-        let carousel = (media["carousel_media"] as? [[String: Any]]) ?? []
-        let items = try (carousel.isEmpty ? [media] : carousel).map { part -> MediaItem in
+        let items = try parts(media).map { part -> MediaItem in
             guard let found = item(part, quality, ready) else { throw AppError("part of the post couldn't be read") }
             return found
         }
         return Extraction(items: items)
+    }
+
+    private static func parts(_ media: [String: Any]) -> [[String: Any]] {
+        let carousel = (media["carousel_media"] as? [[String: Any]]) ?? []
+        return carousel.isEmpty ? [media] : carousel
     }
 
     private static func item(_ m: [String: Any], _ quality: Quality, _ ready: Bool) -> MediaItem? {
@@ -91,21 +97,39 @@ enum Instagram {
 
     // MARK: not signed in: what the website asks for when a visitor opens a post
 
-    private static func asVisitor(_ id: String, _ code: String, _ quality: Quality, ready: Bool = false) async throws -> Extraction {
-        let o = try await visitorQuery("PolarisLoggedOutDesktopWWWPostRootContentQuery", "27130156389949648", ["media_id": id],
-                                       from: "https://www.instagram.com/p/\(code)/")
-        return try visitorPost(o, quality, ready: ready)
+    private static func asVisitor(_ id: String, _ code: String, _ quality: Quality, ready: Bool = false, sharpest: Bool = true) async throws -> Extraction {
+        func ask(_ browser: String) async throws -> [String: Any] {
+            try visitorMedia(try await visitorQuery("PolarisLoggedOutDesktopWWWPostRootContentQuery", "27130156389949648", ["media_id": id],
+                                                    from: "https://www.instagram.com/p/\(code)/", as: browser))
+        }
+        let media = try await ask(WebLogin.userAgent)
+        var found = try extraction(media, quality, ready: ready)
+        let plain = parts(media).map { ($0["video_dash_manifest"] as? String).map { DASH.best($0, quality)?.lines ?? 0 } }
+        guard sharpest, !ready, plain.contains(where: { $0 != nil }) else { return found }
+
+        let other = parts(try await ask(Net.desktopUA))
+        guard other.count == plain.count else { throw AppError("Instagram gave two different answers") }
+        for (n, part) in other.enumerated() {
+            guard let lines = plain[n], let manifest = part["video_dash_manifest"] as? String,
+                  let sharp = DASH.best(manifest, quality, vp9: true), sharp.lines > lines,
+                  quality.cap.map({ sharp.lines <= $0 }) ?? true,
+                  sharp.audio != nil || part["has_audio"] as? Bool == false else { continue }
+            func file(_ url: URL) -> RemoteFile { RemoteFile(urls: [url], headers: headersCDN) }
+            found.items[n] = .convert(video: file(sharp.video), audio: sharp.audio.map(file))
+            found.note = "converted from VP9 to H.265"
+        }
+        return found
     }
 
     /// One of the questions Instagram's website asks for someone who isn't signed in.
     static func visitorQuery(_ name: String, _ number: String, _ variables: [String: Any],
-                             from page: String = "https://www.instagram.com/") async throws -> [String: Any] {
+                             from page: String = "https://www.instagram.com/", as browser: String = WebLogin.userAgent) async throws -> [String: Any] {
         let lsd = "AVqbxe3J_YA"   // any value works, as long as the form and the header match
         return try await Net.json(Net.postForm("https://www.instagram.com/api/graphql", [
             "lsd": lsd, "fb_api_caller_class": "RelayModern", "fb_api_req_friendly_name": name,
             "server_timestamps": "true", "variables": try jsonText(variables), "doc_id": number,
         ], headers: [
-            "User-Agent": WebLogin.userAgent, "X-IG-App-ID": appID, "X-ASBD-ID": "359341", "X-IG-WWW-Claim": "0",
+            "User-Agent": browser, "X-IG-App-ID": appID, "X-ASBD-ID": "359341", "X-IG-WWW-Claim": "0",
             "X-FB-LSD": lsd, "X-FB-Friendly-Name": name, "X-Requested-With": "XMLHttpRequest",
             "Origin": "https://www.instagram.com", "Referer": page,
             // without these Instagram answers with its start page
@@ -124,16 +148,16 @@ enum Instagram {
         for part in page.html.components(separatedBy: "<script").dropFirst() where part.contains("xig_polaris_media") {
             guard let open = part.range(of: ">"), let close = part.range(of: "</script>"), open.upperBound <= close.lowerBound,
                   let json = try? JSONSerialization.jsonObject(with: Data(part[open.upperBound..<close.lowerBound].utf8)) else { continue }
-            return try visitorPost(json, quality)
+            return try extraction(try visitorMedia(json), quality)
         }
         throw AppError("the post isn't in the page")
     }
 
-    private static func visitorPost(_ json: Any, _ quality: Quality, ready: Bool = false) throws -> Extraction {
+    private static func visitorMedia(_ json: Any) throws -> [String: Any] {
         guard let media = findObject("xig_polaris_media", in: json)?["if_not_gated_logged_out"] as? [String: Any] else {
             throw AppError("Instagram doesn't show this post to visitors")
         }
-        return try extraction(media, quality, ready: ready)
+        return media
     }
 }
 
@@ -146,14 +170,17 @@ final class DASH: NSObject, XMLParserDelegate {
     private var text = ""
     private var inBaseURL = false
 
-    static func best(_ xml: String, _ quality: Quality) -> (video: URL, audio: URL?, lines: Int)? {
+    /// What Photos can play, or with `vp9` only the ordinary (8-bit) VP9 versions.
+    static func best(_ xml: String, _ quality: Quality, vp9: Bool = false) -> (video: URL, audio: URL?, lines: Int)? {
         guard let data = xml.data(using: .utf8) else { return nil }
         let d = DASH()
         let parser = XMLParser(data: data)
         parser.delegate = d
         guard parser.parse() else { return nil }
         let av1 = VTIsHardwareDecodeSupported(kCMVideoCodecType_AV1)
-        let playable = d.reps.filter { $0.kind.contains("video") && !$0.codecs.contains("vp") && (av1 || !$0.codecs.contains("av01")) }
+        let playable = d.reps.filter {
+            $0.kind.contains("video") && (vp9 ? $0.codecs.hasPrefix("vp09.00") : !$0.codecs.contains("vp") && (av1 || !$0.codecs.contains("av01")))
+        }
         let video = quality.allowed(playable) { $0.lines }
             .max { ($0.pixels, $0.bandwidth) < ($1.pixels, $1.bandwidth) }
         let audio = d.reps.filter { $0.kind.contains("audio") }.max { $0.bandwidth < $1.bandwidth }

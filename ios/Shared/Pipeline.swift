@@ -37,8 +37,9 @@ enum Pipeline {
                 let leftBefore = await AppLeft.times
                 tries += 1
                 do {
-                    let files = try await prepare(withTimeout(45) { try await method.find() }, status: status)
-                    return try await save(files, method: method.name, skipped: skipped, post: post)
+                    let found = try await withTimeout(45) { try await method.find() }
+                    let files = try await prepare(found, status: status)
+                    return try await save(files, method: method.name + (found.note.map { ", " + $0 } ?? ""), skipped: skipped, post: post)
                 } catch let error as SaveError {
                     throw error.reason
                 } catch {
@@ -131,6 +132,23 @@ enum Pipeline {
             try await Downloader.fetch(a, to: rawA, progress: progress("Sound "))
             await finishing("Joining and saving…")
             return Ready(file: try await Saver.cleanVideo(video: rawV, audio: rawA), isVideo: true)
+
+        case .convert(let v, let a):
+            let rawV = tmp.appendingPathComponent(UUID().uuidString + ".mp4"), made = tmp.appendingPathComponent(UUID().uuidString + ".mp4")
+            let rawA = tmp.appendingPathComponent(UUID().uuidString + ".m4a")
+            defer { [rawV, rawA, made].forEach { try? FileManager.default.removeItem(at: $0) } }
+            try await Downloader.fetch(v, to: rawV, progress: progress("Video "))
+            if let a { try await Downloader.fetch(a, to: rawA, progress: progress("Sound ")) }
+            await finishing("Converting to H.265…")
+            var shown = -1
+            try await VP9.convert(rawV, to: made) { part in
+                let percent = Int(part * 100)
+                guard percent != shown else { return }
+                shown = percent
+                Task { @MainActor in status("\(label)Converting to H.265: \(percent)%", part) }
+            }
+            await finishing("Joining and saving…")
+            return Ready(file: try await Saver.cleanVideo(video: made, audio: a == nil ? nil : rawA), isVideo: true)
 
         case .photo(let f):
             let raw = tmp.appendingPathComponent(UUID().uuidString)

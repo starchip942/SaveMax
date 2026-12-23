@@ -29,6 +29,8 @@ targets:
     dependencies:
       - target: SaveMaxShare
         embed: true
+      - framework: VPX/CVPX.xcframework   # made by VPX/build.sh
+        embed: false
     info:
       path: App/Info.plist
       properties:
@@ -74,6 +76,9 @@ targets:
       - path: Share
         excludes: [Share.entitlements]
       - path: Shared
+    dependencies:
+      - framework: VPX/CVPX.xcframework
+        embed: false
     info:
       path: Share/Info.plist
       properties:
