@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
 /// The "SaveMax" button in the share sheet. Saves right there and closes when done.
 final class ShareViewController: UIViewController {
     private let state = ShareState()
+    private var work: Task<Void, Never>?
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -14,10 +15,11 @@ final class ShareViewController: UIViewController {
         host.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         view.addSubview(host.view)
         host.didMove(toParent: self)
-        Task { await start() }
+        work = Task { await start() }
     }
 
     private func finish() {
+        work?.cancel()
         extensionContext?.completeRequest(returningItems: nil)
     }
 

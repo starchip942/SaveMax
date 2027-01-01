@@ -14,9 +14,9 @@ enum Downloader {
                     try FileManager.default.moveItem(at: tmp, to: dest)
                 }
                 return
-            } catch is CancellationError {
-                throw CancellationError()
             } catch {
+                // cancelled: stop here instead of trying the next address
+                if Task.isCancelled || error is CancellationError || (error as? URLError)?.code == .cancelled { throw CancellationError() }
                 lastError = error
             }
         }
@@ -48,7 +48,7 @@ enum Downloader {
                     break
                 } catch {
                     attempt += 1
-                    if attempt >= 3 || error is CancellationError { throw error }
+                    if attempt >= 3 || Task.isCancelled || error is CancellationError { throw error }
                     try await Task.sleep(nanoseconds: 1_000_000_000)
                 }
             }
@@ -61,21 +61,29 @@ final class FileDownload: NSObject, URLSessionDownloadDelegate {
     private let onProgress: (Int64, Int64) -> Void
     private var continuation: CheckedContinuation<URL, Error>?
     private var result: Result<URL, Error>?
+    private let lock = NSLock()
+    private var finished: Result<URL, Error>?   // set when it ended before anyone was waiting
 
     init(_ onProgress: @escaping (Int64, Int64) -> Void) { self.onProgress = onProgress }
 
     func run(_ request: URLRequest) async throws -> URL {
         let config = URLSessionConfiguration.default
         config.timeoutIntervalForRequest = 60
+        try Task.checkCancellation()
         let session = URLSession(configuration: config, delegate: self, delegateQueue: nil)
         defer { session.finishTasksAndInvalidate() }
+        // made before waiting: asking a session that was already cancelled for a new task would crash
+        let task = session.downloadTask(with: request)
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (c: CheckedContinuation<URL, Error>) in
-                self.continuation = c
-                session.downloadTask(with: request).resume()
+                lock.lock()
+                let early = finished
+                if early == nil { continuation = c }
+                lock.unlock()
+                if let early { c.resume(with: early) } else { task.resume() }
             }
         } onCancel: {
-            session.invalidateAndCancel()
+            task.cancel()
         }
     }
 
@@ -105,7 +113,11 @@ final class FileDownload: NSObject, URLSessionDownloadDelegate {
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         let r: Result<URL, Error>
         if let error { r = .failure(error) } else { r = result ?? .failure(AppError("Download failed")) }
-        continuation?.resume(with: r)
+        lock.lock()
+        let waiting = continuation
         continuation = nil
+        if waiting == nil { finished = r }
+        lock.unlock()
+        waiting?.resume(with: r)
     }
 }
