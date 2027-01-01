@@ -359,8 +359,20 @@ async function proxyFile(fileUrl, name, cookie) {
   let host;
   try { host = new URL(fileUrl).hostname; } catch (e) { return json({ ok: false, error: "bad file link" }, 400); }
   if (!FILE_HOSTS.test(host)) return json({ ok: false, error: "that host is not allowed" }, 400);
-  const sendCookie = cookie && /(^|\.)tiktok\.com$/i.test(host);
-  const r = await fetch(fileUrl, { headers: { "User-Agent": USER_AGENT, Referer: TIKTOK + "/", ...(sendCookie ? { Cookie: cookie } : {}) } });
+  let sendCookie = cookie && /(^|\.)tiktok\.com$/i.test(host);
+  // follow redirects by hand, so a redirect can't lead to a host outside the list (or carry the cookie there)
+  let r;
+  for (let hop = 0; ; hop++) {
+    r = await fetch(fileUrl, { redirect: "manual", headers: { "User-Agent": USER_AGENT, Referer: TIKTOK + "/", ...(sendCookie ? { Cookie: cookie } : {}) } });
+    const next = r.status >= 300 && r.status < 400 && r.headers.get("Location");
+    if (!next) break;
+    if (hop >= 5) return json({ ok: false, error: "too many redirects" }, 502);
+    let to;
+    try { to = new URL(next, fileUrl); } catch (e) { return json({ ok: false, error: "bad redirect" }, 502); }
+    if (!/^https?:$/.test(to.protocol) || !FILE_HOSTS.test(to.hostname)) return json({ ok: false, error: "that host is not allowed" }, 400);
+    fileUrl = to.href;
+    sendCookie = cookie && /(^|\.)tiktok\.com$/i.test(to.hostname);
+  }
   const type = r.headers.get("Content-Type") || "application/octet-stream";
   if (!r.ok || type.includes("html")) return json({ ok: false, error: `file server said ${r.status}` }, 502);
   const headers = { ...CORS, "Content-Type": type, "Access-Control-Expose-Headers": "Content-Length" };
@@ -386,7 +398,8 @@ const clip = (v, n) => (v == null ? null : String(v).slice(0, n));
 async function addLog(request, env) {
   if (!env.DB) return json({ ok: false, error: "no database connected" }, 200);
   let body = {};
-  try { body = JSON.parse(await request.text()); } catch (e) { return json({ ok: false, error: "bad log" }, 400); }
+  try { body = JSON.parse((await request.text()).slice(0, 4000)); } catch (e) { return json({ ok: false, error: "bad log" }, 400); }
+  if (!body || typeof body !== "object") return json({ ok: false, error: "bad log" }, 400);
   await ensureTable(env.DB);
   await env.DB.prepare("INSERT INTO logs (ts, kind, link, profile, hd, device, ua) VALUES (?, ?, ?, ?, ?, ?, ?)")
     .bind(Date.now(), clip(body.kind, 20), clip(body.link, 300), clip(body.profile, 60),

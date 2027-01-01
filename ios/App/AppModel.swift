@@ -15,6 +15,7 @@ struct Job: Identifiable {
 final class AppModel: ObservableObject {
     @Published var jobs: [Job] = []
     private var running = false
+    private var background = UIBackgroundTaskIdentifier.invalid
     private let defaults = UserDefaults.standard
 
     init() {
@@ -68,14 +69,24 @@ final class AppModel: ObservableObject {
         Task { await runQueue() }
     }
 
+    /// iOS closes the app if the extra time runs out and this isn't called.
+    private func endBackground() {
+        guard background != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(background)
+        background = .invalid
+    }
+
     private func runQueue() async {
         guard !running else { return }
         running = true
-        let bg = UIApplication.shared.beginBackgroundTask(withName: "save") {}
+        background = UIApplication.shared.beginBackgroundTask(withName: "save") { [weak self] in
+            // iOS calls this on the main thread and wants it ended before returning
+            MainActor.assumeIsolated { self?.endBackground() }
+        }
         while let i = jobs.lastIndex(where: { $0.state == .waiting }) {
             await process(jobs[i].id)
         }
-        UIApplication.shared.endBackgroundTask(bg)
+        endBackground()
         running = false
     }
 

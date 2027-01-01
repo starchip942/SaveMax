@@ -18,6 +18,7 @@ from base64 import urlsafe_b64decode
 from json import loads
 from os import makedirs, path, replace
 from re import search, sub
+from urllib.parse import unquote
 
 from bs4 import BeautifulSoup
 from requests import Session
@@ -50,19 +51,42 @@ def from_musicaldown(session, url):
     '''
     page = session.get(MUSICALDOWN + "/en", timeout=30)
     page.raise_for_status()
-    form = BeautifulSoup(page.text, "lxml").find("form")
+    form = BeautifulSoup(page.text, "lxml").select_one('form[action*="/download"]')
     if form is None:
         raise RuntimeError("musicaldown: download form not found")
 
-    # field names are randomized per session, the visible text input takes the link
-    data = {}
-    for field in form.find_all("input"):
-        if not field.get("name"):
-            continue
-        data[field["name"]] = url if field.get("type", "text") == "text" else field.get("value", "")
+    headers = {"Origin": MUSICALDOWN, "Referer": MUSICALDOWN + "/en"}
+    if form.find("input", attrs={"name": "ticket"}):
+        # since Dec 2026: get a token from /verify, swap it plus the link for a ticket, then post all of them
+        def verify(**params):
+            response = session.post(MUSICALDOWN + "/verify", data=dict(params, lang="en"), timeout=60,
+                                    headers=dict(headers, **{"X-Requested-With": "XMLHttpRequest"}))
+            try:
+                answer = response.json()
+            except ValueError:
+                answer = {}
+            return (answer if isinstance(answer, dict) else {}), response.status_code
 
-    result = session.post(MUSICALDOWN + "/download", data=data, timeout=60,
-                          headers={"Origin": MUSICALDOWN, "Referer": MUSICALDOWN + "/en"})
+        token = verify(action="token")[0].get("token")
+        if not token:
+            raise RuntimeError("musicaldown gave no token")
+        answer, status = verify(action="submit", url=url, token=token)
+        if not answer.get("ticket") and status == 403:
+            again = verify(action="token", retry="1")[0].get("token")
+            if again:
+                token = again
+                answer, status = verify(action="submit", url=url, token=token)
+        if not answer.get("ticket"):
+            raise RuntimeError("musicaldown refused the link ({})".format(answer.get("error") or status))
+        data = {"url": url, "lang": "en", "ticket": answer["ticket"], "token": token}
+    else:
+        # old page: field names are randomized per session, the visible text input takes the link
+        data = {}
+        for field in form.find_all("input"):
+            if field.get("name"):
+                data[field["name"]] = url if field.get("type", "text") == "text" else field.get("value", "")
+
+    result = session.post(MUSICALDOWN + "/download", data=data, timeout=60, headers=headers)
     result.raise_for_status()
     links = {a.get("data-event"): a["href"] for a in BeautifulSoup(result.text, "lxml").select("a.download[href]")}
     href = links.get("hd_download_click") or links.get("mp4_download_click")
@@ -74,9 +98,9 @@ def from_musicaldown(session, url):
     token = search(r"[?&]token=([^&]+)", href)
     if token:
         try:
-            payload = jwt_payload(token.group(1))
+            payload = jwt_payload(unquote(token.group(1)))
             direct, name = payload.get("url") or href, payload.get("filename")
-        except ValueError:
+        except (ValueError, IndexError, AttributeError):
             pass
     return direct, name, href
 

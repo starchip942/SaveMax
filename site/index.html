@@ -147,6 +147,21 @@ $("paste").onclick = async () => {
 
 // ---------- remove date info (so saved files land at the end of the gallery) ----------
 // JPEG: drop the EXIF / XMP / Photoshop blocks (where the dates live). Pixels are untouched.
+// how the picture is turned (1 = upright), read from an EXIF block starting at p
+function exifOrientation(b, p, end) {
+  const dv = new DataView(b.buffer, b.byteOffset, b.byteLength);
+  if (p + 14 > end || dv.getUint32(p) !== 0x45786966) return 1; // "Exif"
+  const t = p + 6, le = dv.getUint16(t) === 0x4949;
+  const ifd = t + dv.getUint32(t + 4, le);
+  if (ifd + 2 > end) return 1;
+  for (let k = 0, n = dv.getUint16(ifd, le); k < n; k++) {
+    const e = ifd + 2 + k * 12;
+    if (e + 12 > end) break;
+    if (dv.getUint16(e, le) === 0x0112) return dv.getUint16(e + 8, le);
+  }
+  return 1;
+}
+
 function stripJpeg(buf) {
   const b = new Uint8Array(buf);
   if (b[0] !== 0xff || b[1] !== 0xd8) return b;
@@ -158,6 +173,12 @@ function stripJpeg(buf) {
     if (m === 0xda) break; // image data starts: keep everything from here
     if (m === 0x01 || (m >= 0xd0 && m <= 0xd7)) { parts.push(b.subarray(i, i + 2)); i += 2; continue; }
     const len = (b[i + 2] << 8) | b[i + 3];
+    if (m === 0xe1) {
+      // drop EXIF, but keep which way up the picture goes, or it would turn sideways
+      const o = exifOrientation(b, i + 4, Math.min(i + 2 + len, b.length));
+      if (o > 1 && o <= 8) parts.push(new Uint8Array([0xff, 0xe1, 0, 34, 69, 120, 105, 102, 0, 0, 77, 77, 0, 42, 0, 0, 0, 8,
+        0, 1, 1, 18, 0, 3, 0, 0, 0, 1, 0, o, 0, 0, 0, 0, 0, 0]));
+    }
     if (m !== 0xe1 && m !== 0xed) parts.push(b.subarray(i, i + 2 + len)); // APP1 = EXIF/XMP, APP13 = IPTC
     i += 2 + len;
   }
@@ -645,6 +666,8 @@ $("pform").onsubmit = async (e) => {
     pstatus("Checking for stories…");
     const storyNote = await listStories(saved);
     updateSummary(true);
+    // an empty answer for a profile that has posts means TikTok is blocking, not that it's empty
+    if (!posts.length && profile.count > 0) throw new Error("TikTok is blocking the list right now, try again in a few minutes");
     pstatus(posts.length ? "Ready" + storyNote + ". Tap “Download all” or Get on any post." : "No posts found" + storyNote + ".", !posts.length);
   } catch (err) {
     pstatus("Couldn't list the profile: " + err.message, true);

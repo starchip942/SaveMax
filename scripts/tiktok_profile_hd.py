@@ -29,7 +29,8 @@ from socket import setdefaulttimeout
 from string import hexdigits
 from sys import stdout
 from time import sleep, time
-from urllib.parse import urlencode
+from urllib.error import HTTPError
+from urllib.parse import unquote, urlencode
 from urllib.request import HTTPCookieProcessor, Request, build_opener
 
 USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36"
@@ -56,6 +57,21 @@ class Browser:
     def text(self, url, data=None, headers=None):
         with self.open(url, data, headers) as response:
             return response.read().decode("utf-8", "replace")
+
+    def answer(self, url, data, headers):
+        '''
+        post a form and return (JSON answer, status), also for error statuses like 403
+        '''
+        try:
+            with self.open(url, data, headers) as response:
+                status, body = response.status, response.read()
+        except HTTPError as e:
+            status, body = e.code, e.read()
+        try:
+            found = loads(body.decode("utf-8", "replace"))
+        except ValueError:
+            found = {}
+        return (found if isinstance(found, dict) else {}), status
 
 
 class MusicalDownPage(HTMLParser):
@@ -196,9 +212,28 @@ def musicaldown_link(video_url):
     if not form.fields:
         raise RuntimeError("musicaldown: download form not found")
 
-    # field names are randomized per visit, the visible text input takes the link
-    data = {field["name"]: video_url if field.get("type", "text") == "text" else field.get("value", "") for field in form.fields}
-    result = parse(browser.text(MUSICALDOWN + "/download", data, {"Origin": MUSICALDOWN, "Referer": MUSICALDOWN + "/en"}))
+    headers = {"Origin": MUSICALDOWN, "Referer": MUSICALDOWN + "/en"}
+    if any(field["name"] == "ticket" for field in form.fields):
+        # since Dec 2026: get a token from /verify, swap it plus the link for a ticket, then post all of them
+        def verify(**params):
+            return browser.answer(MUSICALDOWN + "/verify", dict(params, lang="en"), dict(headers, **{"X-Requested-With": "XMLHttpRequest"}))
+
+        token = verify(action="token")[0].get("token")
+        if not token:
+            raise RuntimeError("musicaldown gave no token")
+        answer, status = verify(action="submit", url=video_url, token=token)
+        if not answer.get("ticket") and status == 403:
+            again = verify(action="token", retry="1")[0].get("token")
+            if again:
+                token = again
+                answer, status = verify(action="submit", url=video_url, token=token)
+        if not answer.get("ticket"):
+            raise RuntimeError("musicaldown refused the link ({})".format(answer.get("error") or status))
+        data = {"url": video_url, "lang": "en", "ticket": answer["ticket"], "token": token}
+    else:
+        # old page: field names are randomized per visit, the visible text input takes the link
+        data = {field["name"]: video_url if field.get("type", "text") == "text" else field.get("value", "") for field in form.fields}
+    result = parse(browser.text(MUSICALDOWN + "/download", data, headers))
     href = result.buttons.get("hd_download_click")
     is_hd = bool(href)
     href = href or result.buttons.get("mp4_download_click")
@@ -210,8 +245,8 @@ def musicaldown_link(video_url):
     token = search(r"[?&]token=([^&]+)", href)
     if token:
         try:
-            direct = jwt_payload(token.group(1)).get("url") or href
-        except ValueError:
+            direct = jwt_payload(unquote(token.group(1))).get("url") or href
+        except (ValueError, IndexError, AttributeError):
             pass
     return direct, href, is_hd
 
