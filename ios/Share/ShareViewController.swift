@@ -5,6 +5,8 @@ import UniformTypeIdentifiers
 /// The "SaveMax" button in the share sheet. Saves right there and closes when done.
 final class ShareViewController: UIViewController {
     private let state = ShareState()
+    private var work: Task<Void, Never>?
+    private var closed = false
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -14,10 +16,18 @@ final class ShareViewController: UIViewController {
         host.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         view.addSubview(host.view)
         host.didMove(toParent: self)
-        Task { await start() }
+        work = Task { await start() }
+    }
+
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        work?.cancel()   // swiped away
     }
 
     private func finish() {
+        guard !closed else { return }
+        closed = true
+        work?.cancel()
         extensionContext?.completeRequest(returningItems: nil)
     }
 
@@ -27,15 +37,24 @@ final class ShareViewController: UIViewController {
             return
         }
         state.platform = platform
+        removeLeftovers(olderThan: 3600)
+        let ask: Pipeline.Choose = { [weak self] previews in
+            let choice = Choice(previews)
+            self?.state.choice = choice
+            defer { self?.state.choice = nil }
+            return try await choice.wait()
+        }
         do {
-            let summary = try await Pipeline.run(link, platform: platform) { [weak self] text, progress in
+            let result = try await Pipeline.run(link, platform: platform, quality: state.quality, choose: Choosing.isOn ? ask : nil) { [weak self] text, progress in
                 self?.state.text = text
                 self?.state.progress = progress
             }
+            if let post = result.post { SharedSaves.add(post) }
             state.done = true
             state.progress = nil
-            state.text = summary
-            try? await Task.sleep(nanoseconds: 1_200_000_000)
+            state.text = result.summary
+            state.method = result.method
+            try? await Task.sleep(nanoseconds: 1_800_000_000)
             finish()
         } catch {
             state.fail(error.localizedDescription)
@@ -67,6 +86,9 @@ final class ShareViewController: UIViewController {
     @Published var done = false
     @Published var failed = false
     @Published var platform: Platform?
+    @Published var method: String?
+    @Published var choice: Choice?
+    let quality = Quality.saved
 
     func fail(_ message: String) {
         text = message
@@ -80,6 +102,18 @@ struct ShareView: View {
     let close: () -> Void
 
     var body: some View {
+        if let choice = state.choice {
+            VStack {
+                ScrollView { PicturePicker(choice: choice).padding() }
+                Button("Cancel", action: close).buttonStyle(.bordered).padding(.bottom, 20)
+            }
+            .background(Color(uiColor: .systemBackground))
+        } else {
+            progress
+        }
+    }
+
+    private var progress: some View {
         VStack(spacing: 16) {
             Spacer()
             Group {
@@ -93,9 +127,12 @@ struct ShareView: View {
             }
             .font(.system(size: 44))
             Text(state.text).multilineTextAlignment(.center).padding(.horizontal)
+            if let method = state.method {
+                Label(method, systemImage: "arrow.down.circle").font(.caption).foregroundStyle(.secondary)
+            }
             if !state.done && !state.failed {
                 if let p = state.progress { ProgressView(value: p).padding(.horizontal, 40) } else { ProgressView() }
-                Text("Keep this open until it's saved").font(.caption).foregroundStyle(.secondary)
+                Text("\(state.quality.label) · keep this open until it's saved").font(.caption).foregroundStyle(.secondary)
             }
             Spacer()
             Button(state.failed || state.done ? "Close" : "Cancel", action: close)

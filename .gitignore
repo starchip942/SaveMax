@@ -7,3 +7,5 @@ ios/*.xcodeproj
 ios/dd/
 ios/Payload/
 ios/*.ipa
+ios/VPX/build/
+ios/VPX/CVPX.xcframework/
